@@ -314,7 +314,18 @@ function createWelcome(app, deps) {
         titles.appendChild(el("h2", "", "JSON-LD Explorer"));
         titles.appendChild(el("p", "modal-subtitle", "Draw, edit and check linked-data graphs and ontologies in the browser. Pick a graph to start, or go straight to the editor."));
         head.appendChild(titles);
-        head.appendChild(button("Go to the editor →", "wb-btn primary", close));
+        const headActions = el("div", "welcome-head-actions");
+        if (app.tour) {
+            // Someone who has not taken the tour yet gets it as the main button.
+            let taken = true;
+            try { taken = Boolean(localStorage.getItem("jsonld-editor:tour")); } catch (_) { /* storage blocked */ }
+            const tourBtn = button(taken ? "Take the tour" : "🗺️ New here? Take the tour", taken ? "wb-btn" : "wb-btn primary", () => { close(); app.tour.start(); }, "A short walk through the screen, one thing at a time");
+            tourBtn.id = "welcome-tour-btn";
+            headActions.appendChild(tourBtn);
+            headActions.appendChild(button("Go to the editor →", taken ? "wb-btn primary" : "wb-btn", close));
+        } else headActions.appendChild(button("Go to the editor →", "wb-btn primary", close));
+        headActions.lastChild.id = "welcome-go-btn";
+        head.appendChild(headActions);
         box.appendChild(head);
         const cols = el("div", "welcome-cols");
         const left = el("div", "welcome-col");

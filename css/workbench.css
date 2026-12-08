@@ -2835,3 +2835,5 @@ a#marquee-badge:hover { text-decoration: underline; }
 .welcome-setting-text strong { color: var(--text-heading); }
 .welcome-setting-text span { color: var(--text-secondary); }
 p.welcome-foot { cursor: default; }
+
+.welcome-head-actions { display: flex; gap: 8px; flex-shrink: 0; flex-wrap: wrap; }

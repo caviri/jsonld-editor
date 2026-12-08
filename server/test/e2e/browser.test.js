@@ -322,7 +322,7 @@ test("the static editor (another site) connects to the server by its address", {
         await dana.click(".welcome-connect button[type=submit]");
         await until(dana, () => /No collaboration server answered/.test(document.querySelector("#welcome-overlay .collab-error").textContent), null, 30000);
         // The same from the 👥 Together button of the editor.
-        await dana.click("#welcome-overlay .welcome-head .primary");
+        await dana.click("#welcome-go-btn");
         await dana.click("#collab-connect-btn");
         await dana.waitForSelector(".collab-connect input[type=text]");
         await dana.$eval(".collab-connect input[type=text]", i => { i.value = ""; });
