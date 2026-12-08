@@ -316,7 +316,7 @@ function createCanvasLinks(core) {
         const a = toView(sa.x, sa.y);
         const b = toView(ta.x, ta.y);
         if (settings.curved) {
-            // The arc as a few straight pieces (an even number, so one of them holds the middle).
+            // The arc as nine straight pieces (an odd number, so one of them holds the middle).
             const arc = arcOf(sa, ta);
             const pts = [];
             for (let i = 0; i <= 9; i++) { const t = i / 9; const u = 1 - t; pts.push([u * u * arc.a.x + 2 * u * t * arc.c.x + t * t * arc.b.x, u * u * arc.a.y + 2 * u * t * arc.c.y + t * t * arc.b.y]); }

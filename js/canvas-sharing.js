@@ -22,7 +22,9 @@ function createCanvasSharing(core) {
 
     ui.setPlacementProvider(id => {
         const v = view();
-        const s = core.shared && core.shared.pos(v, id);
+        noticeDocument();
+        // In a room: where the others have it. Alone: where it was when this document was open before.
+        const s = core.shared ? core.shared.pos(v, id) : core.views.place(v, id);
         if (s) return { x: s[0], y: s[1] };
         if (pending && pending.v === v && Date.now() - pending.at < 300000) {
             const p = pending;
@@ -43,9 +45,50 @@ function createCanvasSharing(core) {
         return out;
     }
 
-    /** Tell the others where my nodes are (after a layout, a drag, a placed node). */
+    /** Tell the others where my nodes are (after a layout, a drag, a placed node). Alone: keep the places for this document. */
     function publish(ids) {
-        if (core.shared && visible()) core.shared.setPos(view(), positions(ids));
+        if (!visible()) return;
+        if (core.shared) core.shared.setPos(view(), positions(ids)); else core.views.keepPlaces(ids);
+    }
+
+    // ── Alone: the nodes come back to where they were when this document (and graph view) was shown before.
+    //    Opening a document or changing the graph view lays the graph out again: the kept places are put
+    //    back once that is over, unless the person chose the layout themselves in the meantime. ──
+
+    let shownKey = null;               // the document and graph view the places on screen belong to
+    let restoring = 0;                 // 1: the page is still drawing what was opened · 2: its force layout is still running
+    const layoutRunning = () => { const b = document.getElementById("stop-layout"); return Boolean(b && b.style.display !== "none"); };
+
+    function adoptKept() {
+        const v = view();
+        let moved = 0;
+        graph.forEachNode((id, a) => {
+            const s = core.views.place(v, id);
+            if (s && (Math.abs(s[0] - a.x) > 0.05 || Math.abs(s[1] - a.y) > 0.05)) { graph.setNodeAttribute(id, "x", s[0]); graph.setNodeAttribute(id, "y", s[1]); moved += 1; }
+        });
+        if (moved) sigma.refresh();
+    }
+
+    /** Another document or graph view is being drawn: are there places kept for it? */
+    function noticeDocument() {
+        if (core.shared) { shownKey = null; restoring = 0; return; }
+        const key = `${core.state.fileName || "document"}${core.NL}${view()}`;
+        if (key === shownKey) return;
+        shownKey = key;
+        restoring = !app.isPreview() && core.views.hasPlaces(view()) ? 1 : 0;
+        if (!restoring) return;
+        // After the page has finished drawing it (its own layout runs first, in the same turn).
+        setTimeout(() => {
+            if (restoring !== 1 || core.shared || key !== shownKey) return;
+            const v = view();
+            const all = graph.nodes().every(id => Boolean(core.views.place(v, id)));
+            if (layoutRunning() && !all) { restoring = 2; return; }   // nodes that are new since then are still finding a place
+            if (layoutRunning()) ui.stopLayout();
+            restoring = 0;
+            if (!visible()) return;
+            adoptKept();
+            core.views.keepPlaces();
+        }, 0);
     }
 
     /** The others moved nodes: put mine in the same places. */
@@ -76,7 +119,16 @@ function createCanvasSharing(core) {
         if (ids.length) publish(ids);
     }
     ui.onLayoutSettled(() => {
-        if (!core.shared) return;
+        if (!core.shared) {
+            // Alone: a layout of the page's own (a document was opened) gives way to the kept places;
+            // any other is where the nodes are from now on.
+            if (!visible()) return;
+            if (restoring) adoptKept();
+            if (restoring === 1) return;
+            restoring = 0;
+            core.views.keepPlaces();
+            return;
+        }
         if (!remoteRender) { publish(); return; }
         adoptPositions();
         clearTimeout(gapTimer);
@@ -85,12 +137,13 @@ function createCanvasSharing(core) {
     // Choosing a layout, stopping it or resetting the view is mine again.
     ["layout-menu", "stop-layout", "reset-view"].forEach(id => {
         const b = document.getElementById(id);
-        if (b) b.addEventListener("click", () => { remoteRender = false; }, true);
+        if (b) b.addEventListener("click", () => { remoteRender = false; restoring = 0; }, true);
     });
     ui.onNodeMoved(id => publish([id]));
 
     function afterRender(opts = {}) {
         remoteRender = Boolean(opts.remote);
+        noticeDocument();
         if (placed.length) { const ids = placed; placed = []; publish(ids); }
         placeCursors();
         redraw();
@@ -233,6 +286,7 @@ function createCanvasSharing(core) {
     /** The layout that comes next is my own doing: the others get it. */
     function layoutIsMine() {
         remoteRender = false;
+        restoring = 0;
     }
 
     /** Forget a cast that was received (the session started or ended). */

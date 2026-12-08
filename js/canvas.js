@@ -17,7 +17,10 @@
    In a shared session (collab/client.js gives a `shared` adapter) the node
    positions, the drawings, everyone's mouse and "cast my view" are shared:
    positions have to be, or a stroke or a mouse would point at different
-   things on each screen. Alone, drawings live in memory until the page closes.
+   things on each screen. So are the saved views and what the agent of one
+   person does. Alone, the drawings, notes, regions and pictures and the node
+   places are kept in this browser for each document (js/canvas-views.js),
+   and a workspace file carries all of it to another browser.
 
    Names and labels of other people are only inserted with textContent.
 
@@ -31,7 +34,7 @@
                                            square / curved links, fewer labels when small, link tags
      js/canvas-minimap.js   core.minimap   the whole graph in a corner
      js/canvas-pen.js       core.pen       pen, eraser, lasso, text; shapes drawn by a script
-     js/canvas-views.js     core.views     saved views
+     js/canvas-views.js     core.views     saved views, the canvas kept for each document, the workspace file
      js/canvas-media.js     core.media     pictures and video
      js/canvas-regions.js   core.regions   named regions, arranging nodes inside a shape
      js/canvas-agent.js     core.agent     the agent's cursor, marks and chip
@@ -68,7 +71,7 @@ function createCanvasTools(deps) {
     // curved: links drawn as arcs. detail: fewer labels as the graph gets small.
     const settings = Object.assign({ grid: true, pulse: true, vibrate: true, sound: true, tags: true, square: false, curved: false, areas: true, detail: true, minimap: true, annotations: false }, (() => { try { return JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"); } catch (_) { return {}; } })());
 
-    let localStrokes = [];             // drawings when alone
+    let localStrokes = [];             // the items when alone: those of the open document (core.views keeps them in this browser)
     let penColorChosen = false;
     let hovered = null;
     let menu = null;
@@ -108,17 +111,24 @@ function createCanvasTools(deps) {
     // ── The items on the canvas: strokes, texts, pictures, regions (one list; in a room, everyone's) ──
 
     function strokes() {
-        return core.shared ? core.shared.strokes() : localStrokes;
+        // The room's items are checked before they are used (once each). Alone: the list of the open document.
+        if (core.shared) return core.views.roomItems(core.shared.strokes());
+        if (core.views) core.views.syncDoc();
+        return localStrokes;
     }
 
     /** Keep a new item. */
     function addItem(s) {
-        if (core.shared) core.shared.addStroke(s); else localStrokes.push(s);
+        if (core.shared) { core.shared.addStroke(s); return; }
+        strokes().push(s);
+        core.views.touch();
     }
 
     /** Take the items with these ids away. */
     function dropItems(ids) {
-        if (core.shared) core.shared.removeStrokes(ids); else localStrokes = localStrokes.filter(s => !ids.includes(s.id));
+        if (core.shared) { core.shared.removeStrokes(ids); return; }
+        localStrokes = strokes().filter(s => !ids.includes(s.id));
+        core.views.touch();
     }
 
     function removeItem(id) {
@@ -171,6 +181,8 @@ function createCanvasTools(deps) {
         strokes, addItem, dropItems, removeItem, shownItem,
         insidePolygon, nodesInside, selectNodes,
         redraw, pulse, tick, updateGrid, closeMenu,
+        // The list of items when alone, for the part that keeps it in this browser (js/canvas-views.js).
+        local: { get: () => localStrokes, set(list) { localStrokes = list; } },
         // These change: read them from core when they are used.
         shared: null,                  // the shared session's adapter, or null when editing alone
         tool: "select",
@@ -354,11 +366,13 @@ function createCanvasTools(deps) {
     }
 
     /** A ring grows around the node and comes back: someone selected it. */
-    function pulse(id, color) {
+    function pulse(id, colour) {
         if (!settings.pulse || !id || !graph.hasNode(id) || !visible()) return;
         if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+        // The colour that is drawn is the one compared: a ring of the same colour on the same node starts again.
+        const color = colour || "#2563eb";
         for (let i = pulses.length - 1; i >= 0; i--) if (pulses[i].id === id && pulses[i].color === color) pulses.splice(i, 1);
-        pulses.push({ id, color: color || "#2563eb", start: performance.now() });
+        pulses.push({ id, color, start: performance.now() });
         redraw();
     }
 
@@ -430,7 +444,7 @@ function createCanvasTools(deps) {
             // The same item at its new place (for everyone, in a room).
             const next = Object.assign({}, m.item, { x: round(m.item.x), y: round(m.item.y) });
             delete next.by;
-            if (core.shared) { core.shared.removeStrokes([m.item.id]); core.shared.addStroke(next); } else { const i = localStrokes.findIndex(s => s.id === m.item.id); if (i >= 0) localStrokes[i] = next; }
+            if (core.shared) { core.shared.removeStrokes([m.item.id]); core.shared.addStroke(next); } else { const i = localStrokes.findIndex(s => s.id === m.item.id); if (i >= 0) localStrokes[i] = next; core.views.touch(); }
             tick("drop");
         }
         moving = null;
@@ -559,7 +573,11 @@ function createCanvasTools(deps) {
         });
         menu.appendChild(colors);
 
-        const mine = strokes().filter(s => s.v === view()).length;
+        // What "Clear drawings and text" takes away: the pen lines and the texts of this view (not regions or pictures).
+        const clearable = core.pen.drawingsAndTexts();
+        const mine = clearable.length;
+        const texts = clearable.filter(s => s.t === "text").length;
+        const what = [mine - texts ? `${mine - texts} drawing${mine - texts === 1 ? "" : "s"}` : "", texts ? `${texts} text${texts === 1 ? "" : "s"}` : ""].filter(Boolean).join(" and ");
         const media = node ? null : core.media.mediaAt(p.x, p.y);
         if (media) {
             section(media.kind === "video" ? "Video" : "Picture");
@@ -569,7 +587,7 @@ function createCanvasTools(deps) {
         item("🖼️", "Picture or video here…", () => core.media.askMedia(p.x, p.y), { hint: "A link or a file: image, GIF or video. It stays with the graph" });
         if (mine) {
             item("🗑", core.shared ? "Clear drawings and text (for everyone)" : "Clear drawings and text", b => {
-                if (!b.classList.contains("confirm")) { b.classList.add("confirm"); b.querySelector(".canvas-menu-label").textContent = `Really clear ${mine} item${mine === 1 ? "" : "s"}?`; return; }
+                if (!b.classList.contains("confirm")) { b.classList.add("confirm"); b.querySelector(".canvas-menu-label").textContent = `Really clear ${what}?`; return; }
                 closeMenu();
                 core.pen.clearDrawings();
             }, { danger: true, keep: true });
@@ -615,7 +633,6 @@ function createCanvasTools(deps) {
         getTool: () => core.tool,
         tools: () => TOOLS.map(t => ({ id: t[0], title: t[2] })),
         pulse,
-        /** Rings that stay around nodes, with notes under them (SHACL results); [] clears them. */
         /** The pick-up or drop click ("pick" | "drop"), as the settings allow. */
         tick,
         nodesInside,
@@ -623,6 +640,11 @@ function createCanvasTools(deps) {
         applyView: core.views.applyView,
         deleteView: core.views.deleteView,
         views: () => core.views.savedViews().map(v => ({ name: v.name, view: v.view, layout: v.layout, nodes: Object.keys(v.pos || {}).length, savedAt: v.savedAt })),
+        /** The workspace of the open document (saved views, canvas items, node places, look) as one JSON file; import merges one in. */
+        exportWorkspace: core.views.exportWorkspace,
+        importWorkspace: core.views.importWorkspace,
+        isWorkspace: core.views.isWorkspace,
+        workspace: core.views.workspaceData,
         addMedia: core.media.addMedia,
         drawShape: core.pen.drawShape,
         removeItem: id => { const s = strokes().find(x => x.id === id); if (s) removeItem(id); return Boolean(s); },
@@ -634,10 +656,13 @@ function createCanvasTools(deps) {
         agentTouched: core.agent.agentTouched,
         agentAt: core.agent.agentAt,
         agentMarks: core.agent.marks,
+        /** The agents of the other people in the room, as shown here: [{ via, marks, added, changed, removed, at }]. */
+        agentOthers: core.agent.others,
         tagLink: core.links.tagLink,
         linkAt: core.links.linkAt,
         /** A text note next to a node (it stays with the graph; shared in a room). Returns its id, or null. */
         addNote: core.pen.addNote,
+        /** Rings that stay around nodes, with notes under them (SHACL results); [] clears them. */
         setHighlights(list) { highlights = Array.isArray(list) ? list : []; redraw(); },
         highlights: () => highlights.slice(),
         castView: core.sharing.castView,
@@ -651,12 +676,14 @@ function createCanvasTools(deps) {
         settings: () => Object.assign({}, settings, { canVibrate: typeof navigator.vibrate === "function" }),
         setSetting(key, value) {
             if (!(key in settings)) return;
+            // Square and curved links are more than a switch (the layout goes with square links): setSquare / setCurved
+            // compare with the setting as it is, so asking for what is already there does nothing.
+            if (key === "square") { core.links.setSquare(Boolean(value)); return; }
+            if (key === "curved") { core.links.setCurved(Boolean(value)); return; }
             settings[key] = Boolean(value);
-            try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (_) { /* storage blocked */ }
+            saveSettings();
             updateGrid();
-            if (key === "square") { settings.square = !settings.square; core.links.setSquare(!settings.square); }
             if (key === "areas") core.links.applyEdgeLook();
-            if (key === "curved") { settings.curved = !settings.curved; core.links.setCurved(!settings.curved); }
             if (key === "detail" || key === "minimap") sigma.refresh();
             redraw();
             if (key === "sound" && value) { tick("pick"); setTimeout(() => tick("drop"), 260); }
@@ -665,18 +692,24 @@ function createCanvasTools(deps) {
         onDiagram: () => { closeMenu(); core.sharing.placeCursors(); redraw(); },
         /** The shared session's adapter (collab/client.js), or null when it ends. */
         setShared(adapter) {
+            // What was waiting to be kept in this browser is written before the room takes over.
+            core.views.flush();
             core.shared = adapter || null;
             core.sharing.resetCast();
             if (core.shared && !penColorChosen) core.penColor = core.shared.user().color || core.penColor;
             core.sharing.placeCursors();
+            core.views.renderViews();
+            core.agent.sharedSet();
             redraw();
             if (core.shared) core.sharing.adoptPositions();
         },
-        /** Something in the shared session changed: "ink", "pos", "cursors", or a cast ("cast", data). */
+        /** Something in the shared session changed: "ink", "pos", "views", "cursors", "agent", "select", or a cast ("cast", data). */
         sharedChanged(kind, data) {
-            if (kind === "ink") redraw();
+            if (kind === "ink") { core.media.placeMedia(); redraw(); }
             else if (kind === "pos") core.sharing.adoptPositions();
+            else if (kind === "views") core.views.renderViews();
             else if (kind === "cursors") core.sharing.placeCursors();
+            else if (kind === "agent") core.agent.remoteChanged();
             else if (kind === "cast") core.sharing.receiveCast(data);
             else if (kind === "select") pulse(data.id, data.color);
         },

@@ -205,30 +205,42 @@ function createUI(graph, sigmaInstance, layoutManager, editorModule) {
 
     // Another reason to hide a node, besides its type (js/named-graphs.js: its graph is hidden).
     let visibilityFilter = null;
+    // A view on top of those filters (js/graph-focus.js: only a neighbourhood, only a path):
+    // { node(nodeId, attrs) → true hides it, edge(edgeId, attrs, source, target) → true hides it }.
+    const viewFilters = [];
+
+    /** Hidden by the sidebar's checkboxes: its type, or its named graph. */
+    function hiddenByFilters(nodeId, attrs) {
+        return hiddenTypes.has(attrs.nodeType) || Boolean(visibilityFilter && visibilityFilter(nodeId, attrs));
+    }
 
     function updateVisibility() {
         graph.forEachNode((nodeId, attrs) => {
-            graph.setNodeAttribute(nodeId, "hidden", hiddenTypes.has(attrs.nodeType) || Boolean(visibilityFilter && visibilityFilter(nodeId, attrs)));
+            graph.setNodeAttribute(nodeId, "hidden", hiddenByFilters(nodeId, attrs) || viewFilters.some(f => f.node && f.node(nodeId, attrs)));
         });
         graph.forEachEdge((edgeId, attrs, source, target) => {
             const sourceHidden = graph.getNodeAttribute(source, "hidden");
             const targetHidden = graph.getNodeAttribute(target, "hidden");
-            graph.setEdgeAttribute(edgeId, "hidden", sourceHidden || targetHidden);
+            graph.setEdgeAttribute(edgeId, "hidden", sourceHidden || targetHidden || viewFilters.some(f => f.edge && f.edge(edgeId, attrs, source, target)));
         });
         sigmaInstance.refresh();
     }
 
     // ── Node highlight / selection ───────────
 
+    // A selection or a hover greys what is not next to it. Not while only a part of the graph
+    // is shown (js/graph-focus.js): what is left is the subject, all of it keeps its colour.
+    let dimOthers = true;
+
     function paint(nodesToShow, edgesToShow) {
         graph.forEachNode((id, attrs) => {
             const on = nodesToShow.has(id);
-            graph.setNodeAttribute(id, "color", on ? attrs.originalColor : mutedNodeColor());
+            graph.setNodeAttribute(id, "color", on || !dimOthers ? attrs.originalColor : mutedNodeColor());
             graph.setNodeAttribute(id, "zIndex", on ? 1 : 0);
         });
         graph.forEachEdge((id, attrs) => {
             const on = edgesToShow.has(id);
-            graph.setEdgeAttribute(id, "color", on ? attrs.originalColor : mutedEdgeColor());
+            graph.setEdgeAttribute(id, "color", on || !dimOthers ? attrs.originalColor : mutedEdgeColor());
             graph.setEdgeAttribute(id, "size", on ? 3 : 1);
             graph.setEdgeAttribute(id, "zIndex", on ? 1 : 0);
         });
@@ -342,8 +354,22 @@ function createUI(graph, sigmaInstance, layoutManager, editorModule) {
         container.appendChild(item);
     }
 
+    // More node actions from other modules (js/graph-focus.js): { provide(nodeId, attrs) → [{ id, label, title }],
+    // run(actionId, nodeId, attrs) → true when the action was theirs }. They are in nodeActions() (the right-click menu).
+    const extraNodeActions = [];
+    // Controls of their own next to the node's buttons: fn(ids, container) for the selection (one node or several).
+    const actionExtensions = [];
+
+    function clearDynamicActions() {
+        nodeActions.querySelectorAll(".dynamic").forEach(b => b.remove());
+    }
+
+    function renderActionExtensions(ids) {
+        actionExtensions.forEach(fn => { try { fn(ids, nodeActions); } catch (err) { console.error(err); } });
+    }
+
     function renderNodeActions(nodeId, attrs) {
-        nodeActions.querySelectorAll(".node-action-btn.dynamic").forEach(b => b.remove());
+        clearDynamicActions();
         const actions = nodeActionsProvider(nodeId, attrs) || [];
         actions.forEach(action => {
             const btn = document.createElement("button");
@@ -354,6 +380,7 @@ function createUI(graph, sigmaInstance, layoutManager, editorModule) {
             btn.addEventListener("click", () => nodeActionHandler(action.id, nodeId, attrs));
             nodeActions.appendChild(btn);
         });
+        renderActionExtensions([nodeId]);
     }
 
     // Extra content for the details panel (live collaboration: who made this node).
@@ -432,7 +459,7 @@ function createUI(graph, sigmaInstance, layoutManager, editorModule) {
     function hideNodeDetails() {
         document.getElementById("details-placeholder").style.display = "block";
         document.getElementById("node-details").classList.remove("active");
-        nodeActions.querySelectorAll(".node-action-btn.dynamic").forEach(b => b.remove());
+        clearDynamicActions();
         editorModule.setNodeEditButtonState(null, graph);
     }
 
@@ -445,13 +472,14 @@ function createUI(graph, sigmaInstance, layoutManager, editorModule) {
         typeSpan.textContent = "Ctrl/⌘+click adds or removes";
         typeSpan.style.background = "";
         typeSpan.style.color = "";
-        nodeActions.querySelectorAll(".node-action-btn.dynamic").forEach(b => b.remove());
+        clearDynamicActions();
         const clear = document.createElement("button");
         clear.type = "button";
         clear.className = "node-action-btn dynamic";
         clear.textContent = "Clear selection";
         clear.addEventListener("click", () => { resetHighlight(); hideNodeDetails(); clearTableSelection(); });
         nodeActions.appendChild(clear);
+        renderActionExtensions(ids.slice());
         const propsDiv = document.getElementById("node-properties");
         propsDiv.innerHTML = "";
         ids.forEach(id => {
@@ -1188,6 +1216,12 @@ function createUI(graph, sigmaInstance, layoutManager, editorModule) {
         /** fn(nodeId, attrs) → true hides the node, whatever its type. Call refreshVisibility() when its answer changes. */
         setVisibilityFilter: fn => { visibilityFilter = fn; },
         refreshVisibility: () => { updateVisibility(); filterListeners.forEach(fn => fn()); },
+        /** A view over the checkboxes' filters: { node(id, attrs) → true hides, edge(id, attrs, source, target) → true hides }. Call refreshVisibility() when its answer changes. */
+        addViewFilter: filter => { viewFilters.push(filter); },
+        /** false: a selection or a hover no longer greys the other nodes and links (true: it does again). */
+        setDimming: on => { dimOthers = on !== false; if (selectedSet.size) restoreSelectionHighlight(); },
+        /** Is this node hidden by the sidebar's checkboxes (type, named graph), whatever the view filters say? */
+        isFilteredOut: id => graph.hasNode(id) && hiddenByFilters(id, graph.getNodeAttributes(id)),
         refreshNodeDetails: () => { if (selectedNode && selectedSet.size <= 1 && graph.hasNode(selectedNode)) showNodeDetails(selectedNode); },
         openDataTab,
         refreshActiveTool,
@@ -1195,8 +1229,21 @@ function createUI(graph, sigmaInstance, layoutManager, editorModule) {
         getSelectedNode: () => selectedNode,
         getSelectedNodes: () => [...selectedSet],
         setNodeActions: (provider, handler) => { nodeActionsProvider = provider; nodeActionHandler = handler; },
-        nodeActions: id => (graph.hasNode(id) ? nodeActionsProvider(id, graph.getNodeAttributes(id)) || [] : []),
-        runNodeAction: (actionId, id) => { if (graph.hasNode(id)) nodeActionHandler(actionId, id, graph.getNodeAttributes(id)); },
+        /** More actions for a node, from another module: provide(id, attrs) → [{ id, label, title }], run(actionId, id, attrs) → true when it was its action. */
+        addNodeActions: (provide, run) => { extraNodeActions.push({ provide, run }); },
+        /** fn(ids, container): add controls (class "dynamic") next to the buttons of the selected node(s). */
+        addActionExtension: fn => { actionExtensions.push(fn); },
+        nodeActions: id => {
+            if (!graph.hasNode(id)) return [];
+            const attrs = graph.getNodeAttributes(id);
+            return (nodeActionsProvider(id, attrs) || []).concat(...extraNodeActions.map(x => x.provide(id, attrs) || []));
+        },
+        runNodeAction: (actionId, id) => {
+            if (!graph.hasNode(id)) return;
+            const attrs = graph.getNodeAttributes(id);
+            if (extraNodeActions.some(x => x.run(actionId, id, attrs) === true)) return;
+            nodeActionHandler(actionId, id, attrs);
+        },
         popOutDataPanel,
         dockDataPanel,
         isDataPanelPoppedOut: () => Boolean(toolsWindow),

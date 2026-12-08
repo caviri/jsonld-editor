@@ -1,0 +1,128 @@
+/* ==============================================
+   JSON-LD Explorer — focus on a part of the graph (js/graph-focus.js)
+   ============================================== */
+
+/* The bar that says what is shown, and brings the whole graph back. */
+#graph-focus-bar {
+    position: absolute;
+    top: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 40;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    max-width: min(720px, calc(100% - 150px));
+    padding: 6px 8px 6px 14px;
+    border: 1px solid var(--accent-border, #93c5fd);
+    border-radius: 999px;
+    background: var(--bg-surface, #fff);
+    color: var(--text-primary, #1e293b);
+    box-shadow: var(--shadow-md, 0 4px 6px -1px rgba(0, 0, 0, 0.1));
+    font: 600 12px/1.3 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+#graph-focus-bar[hidden] {
+    display: none;
+}
+
+/* The box diagram has its own toolbar at the top: the bar goes to the bottom, above where notices appear. */
+#graph-container:has(#diagram-container:not(.hidden)) #graph-focus-bar {
+    top: auto;
+    bottom: 64px;
+}
+
+.graph-focus-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.graph-focus-depth {
+    display: inline-flex;
+    flex: 0 0 auto;
+    border: 1px solid var(--border-strong, #cbd5e1);
+    border-radius: 999px;
+    overflow: hidden;
+}
+
+.graph-focus-depth[hidden] {
+    display: none;
+}
+
+.graph-focus-depth button {
+    min-width: 26px;
+    padding: 3px 0;
+    border: 0;
+    background: transparent;
+    color: var(--text-secondary, #64748b);
+    font: inherit;
+    cursor: pointer;
+}
+
+.graph-focus-depth button + button {
+    border-left: 1px solid var(--border-strong, #cbd5e1);
+}
+
+.graph-focus-depth button:hover {
+    background: var(--bg-hover, #f1f5f9);
+}
+
+.graph-focus-depth button.active {
+    background: var(--accent, #3b82f6);
+    color: var(--text-on-accent, #fff);
+}
+
+.graph-focus-back {
+    flex: 0 0 auto;
+    padding: 4px 12px;
+    border: 1px solid var(--accent, #3b82f6);
+    border-radius: 999px;
+    background: var(--accent, #3b82f6);
+    color: var(--text-on-accent, #fff);
+    font: inherit;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.graph-focus-back:hover {
+    background: var(--accent-hover, #2563eb);
+}
+
+#graph-focus-bar button:focus-visible,
+.graph-focus-actions button:focus-visible {
+    outline: 2px solid var(--accent, #3b82f6);
+    outline-offset: 2px;
+}
+
+/* In the details panel: "Show only the neighbourhood  1 2 3". */
+.graph-focus-actions {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.graph-focus-actions-label {
+    margin-right: 2px;
+    color: var(--text-secondary, #64748b);
+    font-size: 12px;
+}
+
+.graph-focus-actions .graph-focus-depth-btn {
+    min-width: 28px;
+    padding-left: 0;
+    padding-right: 0;
+    text-align: center;
+}
+
+@media (max-width: 760px) {
+    #graph-focus-bar {
+        top: 8px;
+        max-width: calc(100% - 16px);
+        gap: 6px;
+        padding-left: 10px;
+    }
+}

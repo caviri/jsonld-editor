@@ -115,5 +115,8 @@ function createCanvasMedia(core) {
         setTimeout(() => url.focus(), 40);
     }
 
-    return { layer: mediaLayer, placeMedia, mediaAt, addMedia, askMedia };
+    /** May this address be shown as a picture or a video? (Also asked of everything read from a file, this browser or the room.) */
+    const okSrc = src => typeof src === "string" && MEDIA_OK.test(src);
+
+    return { layer: mediaLayer, placeMedia, mediaAt, addMedia, askMedia, okSrc };
 }

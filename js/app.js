@@ -336,6 +336,7 @@
         highlightShacl();
         if (welcome) welcome.updateBanner();
         if (namedGraphs) namedGraphs.update();
+        if (graphFocus) graphFocus.update();
         if (canvas) canvas.afterRender({ remote: Boolean(opts.remote) });
         if (collab) collab.afterRender();
     }
@@ -438,6 +439,8 @@
         // Shared document: opening something else is a choice (new shared document or replace).
         if (collab && !opts.remote && !opts.replaceShared) return collab.requestLoad(text, name, opts);
         if (!opts.replaceShared) state.fileName = name || state.fileName;
+        // Another document: a neighbourhood or a path of the one before means nothing in it.
+        if (graphFocus) graphFocus.clear({ camera: false });
         document.getElementById("doc-name").textContent = state.fileName;
         document.title = `${state.fileName} — JSON-LD Explorer`;
         if (editor.getFormat() === "ttl") {
@@ -1180,6 +1183,7 @@
     let welcome = null;
     let diagram = null;
     let namedGraphs = null;
+    let graphFocus = null;
     const app = {
         vocab,
         ui,
@@ -1282,6 +1286,12 @@
     app.namedGraphNodes = id => namedGraphs.nodesOf(id);
     /** The graphs a node is described in (IRIs; null is the default graph). */
     app.nodeGraphs = id => namedGraphs.graphsOf(id);
+
+    // Only a neighbourhood, or only the path between two nodes (js/graph-focus.js): app.graphFocus.
+    graphFocus = createGraphFocus(app, { ui, graph, sigma: sigmaInstance, notify });
+    app.graphFocus = graphFocus;
+    // Export ▾ → Image (.png / .svg) of the view on screen (js/export-image.js): app.imageExport.
+    app.imageExport = createImageExport(app, { graph, sigma: sigmaInstance, notify });
 
     // The welcome page and the statistics banner (js/welcome.js).
     welcome = createWelcome(app, { io, state, notify });

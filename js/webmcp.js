@@ -622,9 +622,10 @@ function createAgentTools(app) {
                         "how the user sees it": "arrange_graph { view, layout, square_links }, add_canvas_note { near, text }, draw_region { label, nodes } (a shaded, named group; the nodes are gathered into it), arrange_in_polygon { nodes, polygon } (spread a group evenly inside a shape you place), draw_on_canvas { shapes } (circle nodes, arrows, underline, free lines), add_canvas_media { url, near } (a picture, GIF or video), remove_canvas_item { item }, saved_views { action, name } (keep an arrangement and come back to it)",
                         "questions about the data": "run_sparql (SELECT / ASK / CONSTRUCT)",
                         "rules the data must follow": "generate_shacl_shapes, validate_shacl, add_shapes_to_document",
+                        "find your way in a big graph": "focus_graph { nodes, depth } (show only what is 1–3 links around some nodes), focus_graph { path_between: [a, b] } (only the shortest path between two nodes; says when there is none), focus_graph { clear: true }; named_graphs { action: \"list\" | \"show\" | \"hide\", graph } (the document's named graphs, and whose nodes are on screen). Views only: the document does not change",
                         "where things are on screen, notes and drawings": "get_canvas_layout",
                         "who else is here and what they selected": "get_people_and_selections",
-                        "hand the result over": "export_document, export_mermaid, download_file",
+                        "hand the result over": "export_document, export_mermaid, download_file, export_image { format: \"svg\" } (the picture of the graph as text) or { format: \"png\" } (downloaded for the user)",
                     },
                     rules: [
                         "Never replace a document that has content (start_blank_document, open_document) unless the user asked for it.",
@@ -1012,6 +1013,131 @@ function createAgentTools(app) {
                 }
                 return ok({ view: app.getView(), diagram: app.isDiagram(), selected: selected ? compact(selected) : null });
             },
+        },
+
+        {
+            name: "focus_graph",
+            title: "Show only a part of the graph",
+            description: "Find your way in a big graph: hide everything except a part of it. { nodes, depth } shows only those nodes and what is up to depth links away from them (1, 2 or 3; the direction of a link does not count). { path_between: [a, b] } shows only the shortest path between two nodes, whatever the direction of the links (every shortest path when there are several, up to 12); it fails with connected: false when no chain of links joins them. { clear: true } shows the whole graph again. With no input it returns what is shown now. A bar on the graph tells the user what they are looking at and lets them return. It is a view: the document does not change, and the user's type and named-graph checkboxes still apply (a path does not go through a hidden node).",
+            inputSchema: {
+                type: "object",
+                properties: {
+                    nodes: ARR("The nodes whose neighbourhood to show (label, prefixed name or IRI)"),
+                    depth: { type: "integer", description: "How many links away (with nodes)", minimum: 1, maximum: 3, default: 1 },
+                    path_between: { type: "array", items: { type: "string" }, minItems: 2, maxItems: 2, description: "Two nodes: show only the shortest path between them" },
+                    clear: { type: "boolean", description: "Show the whole graph again" },
+                },
+            },
+            annotations: { readOnlyHint: true, untrustedContentHint: true },
+            run: ({ nodes, depth = 1, path_between, clear }) => {
+                const focus = app.graphFocus;
+                if (!focus) return fail("The graph focus is not available.");
+                const onScreen = ref => { const id = typeof ref === "string" ? resolveNode(ref) || resolveTerm(ref) : null; return id && app.hasNode(id) ? id : null; };
+                const names = ids => ({ nodeCount: ids.length, nodes: ids.slice(0, 200).map(compact), nodesTruncated: ids.length > 200 });
+                if (clear) return ok({ cleared: focus.clear(), focus: null });
+                if (path_between !== undefined) {
+                    if (!Array.isArray(path_between) || path_between.length !== 2) return fail("path_between takes exactly two nodes: [a, b].");
+                    const ends = path_between.map(onScreen);
+                    const missing = path_between.filter((ref, i) => !ends[i]);
+                    if (missing.length) return fail(`${missing.map(m => `"${m}"`).join(" and ")} ${missing.length === 1 ? "is" : "are"} not shown in the current view (${app.getView()}).`);
+                    const r = focus.path(ends[0], ends[1]);
+                    if (!r.ok) return fail(r.error, r.connected === false ? { connected: false } : {});
+                    return ok(Object.assign({ focus: "path", from: compact(ends[0]), to: compact(ends[1]), connected: true, length: r.length, shortestPaths: r.paths, pathsShown: r.pathsShown, shown: r.text }, names(r.nodes)));
+                }
+                if (nodes !== undefined) {
+                    if (!Array.isArray(nodes) || !nodes.length) return fail("nodes is a list of at least one node.");
+                    if (![1, 2, 3].includes(depth)) return fail("depth is 1, 2 or 3.");
+                    const ids = nodes.map(onScreen);
+                    const missing = nodes.filter((ref, i) => !ids[i]);
+                    const found = ids.filter(Boolean);
+                    if (!found.length) return fail(`None of these nodes is shown in the current view (${app.getView()}): ${missing.slice(0, 10).map(m => `"${m}"`).join(", ")}.`);
+                    const r = focus.neighbourhood(found, depth);
+                    if (!r.ok) return fail(r.error);
+                    return ok(Object.assign({ focus: "neighbourhood", of: r.seeds.map(compact), depth: r.depth, shown: r.text }, names(r.nodes), missing.length ? { notFound: missing } : {}));
+                }
+                const now = focus.current();
+                if (!now) return ok({ focus: null, note: "The whole graph is shown. Give nodes (and depth), path_between, or clear." });
+                return ok(Object.assign({ focus: now.kind, shown: now.text }, now.kind === "path" ? { from: compact(now.ends[0]), to: compact(now.ends[1]), connected: now.connected, length: now.length, shortestPaths: now.paths, pathsShown: now.pathsShown } : { of: now.seeds.map(compact), depth: now.depth }, names(now.nodes)));
+            },
+            summarize: (input, r) => (input.clear ? "showed the whole graph again" : r.shown ? `showed only: ${r.shown}` : "read what the graph shows"),
+        },
+        {
+            name: "named_graphs",
+            title: "Named graphs: list, show, hide",
+            description: "The named graphs of the document (JSON-LD @graph with a name) and the default graph. action \"list\" returns each graph with its node count and whether its nodes are shown (with graph: also the nodes described in that graph); \"hide\" hides the nodes of one graph on the user's screen, \"show\" brings them back (graph \"all\": every graph). graph is the graph's IRI, prefixed name or label, or \"default\" for the default graph. This is a view filter, the same as the checkboxes of the sidebar's Named graphs section: the document does not change. A document without named graphs has nothing to list.",
+            inputSchema: {
+                type: "object",
+                properties: {
+                    action: STR("What to do", { enum: ["list", "show", "hide"] }),
+                    graph: STR("The graph: its IRI, prefixed name or label, \"default\" for the default graph, or \"all\" (show only)"),
+                },
+                required: ["action"],
+            },
+            annotations: { readOnlyHint: true, untrustedContentHint: true },
+            run: ({ action, graph }) => {
+                if (!app.namedGraphs) return fail("Named graphs are not available.");
+                const all = app.namedGraphs();
+                const view = g => ({ id: g.id === null ? "default" : g.id, label: g.label, nodes: g.nodes, visible: g.visible });
+                if (!["list", "show", "hide"].includes(action)) return fail("action is list, show or hide.");
+                if (!all.length) return action === "list" ? ok({ graphs: [], note: "This document has no named graphs: everything is in the default graph." }) : fail("This document has no named graphs: there is nothing to show or hide.");
+                const find = ref => {
+                    const want = String(ref).trim().replace(/^<|>$/g, "");
+                    if (/^default( graph)?$/i.test(want)) return all.find(g => g.id === null) || null;
+                    const iri = resolveTerm(want);
+                    return all.find(g => g.id !== null && (g.id === want || g.label === want || (iri && g.id === iri))) || all.find(g => g.id !== null && g.label.toLowerCase() === want.toLowerCase()) || null;
+                };
+                const unknown = ref => fail(`No graph "${ref}" in this document. Graphs: ${all.map(g => (g.id === null ? "default" : g.label)).join(", ")}.`);
+                if (action === "list") {
+                    if (graph === undefined || graph === null || graph === "") return ok({ graphs: all.map(view) });
+                    const g = find(graph);
+                    if (!g) return unknown(graph);
+                    const ids = app.namedGraphNodes(g.id);
+                    return ok(Object.assign(view(g), { nodeIds: ids.slice(0, 300).map(compact), nodeIdsTruncated: ids.length > 300 }));
+                }
+                if (typeof graph !== "string" || !graph.trim()) return fail(`Say which graph to ${action}: its IRI or label, or "default".`);
+                const visible = action === "show";
+                if (/^all$/i.test(graph.trim())) {
+                    if (!visible) return fail("Hiding every graph would leave nothing on screen: hide them one by one.");
+                    all.forEach(g => app.setNamedGraphVisible(g.id, true));
+                    return ok({ shown: "all", graphs: app.namedGraphs().map(view) });
+                }
+                const g = find(graph);
+                if (!g) return unknown(graph);
+                if (!app.setNamedGraphVisible(g.id, visible)) return fail("Named graphs cannot be shown or hidden in this view.");
+                return ok({ graph: view(g).id, label: g.label, visible, nodes: app.namedGraphNodes(g.id).length, graphs: app.namedGraphs().map(view) });
+            },
+            summarize: (input, r) => (input.action === "list" ? `listed ${(r.graphs || []).length || 1} named graph${(r.graphs || []).length === 1 ? "" : "s"}` : `${input.action === "hide" ? "hid" : "showed"} the graph ${r.label || input.graph || ""}`),
+        },
+        {
+            name: "export_image",
+            title: "Picture of the graph",
+            description: "A picture of the graph view as the user sees it now (same zoom, place and filters; the box diagram when that is the view on screen). format \"svg\" returns the vector drawing as text (nothing is downloaded): nodes as circles with their labels, links with arrowheads, class areas, regions, drawings and notes. format \"png\" downloads the image to the user's computer and returns its file name, size in bytes and pixel dimensions (the image itself is not returned); skippedMedia counts the pictures from other sites that the browser did not let it include.",
+            inputSchema: {
+                type: "object",
+                properties: {
+                    format: STR("svg: the drawing as text · png: download the image", { enum: ["png", "svg"] }),
+                    filename: STR("File name without extension (png)"),
+                    max_chars: INT("Maximum characters of SVG to return", 60000),
+                },
+                required: ["format"],
+            },
+            annotations: { readOnlyHint: false, consequentialHint: true, untrustedContentHint: true },
+            run: async ({ format, filename, max_chars = MAX_TEXT }) => {
+                const images = app.imageExport;
+                if (!images) return fail("The image export is not available.");
+                if (format === "svg") {
+                    const r = images.svg();
+                    if (!r.ok) return fail(r.error);
+                    return ok(Object.assign({ format: "svg", view: r.view, width: r.width, height: r.height }, r.view === "network" ? { nodes: r.nodes, links: r.links } : {}, truncate(r.text, Math.min(max_chars || MAX_TEXT, MAX_TEXT))));
+                }
+                if (format === "png") {
+                    const r = await images.download("png", { filename, quiet: true });
+                    if (!r.ok) return fail(r.error);
+                    return ok({ format: "png", view: r.view, file: r.file, bytes: r.bytes, width: r.width, height: r.height, skippedMedia: r.skippedMedia, downloaded: true });
+                }
+                return fail('format is "png" or "svg".');
+            },
+            summarize: (input, r) => (r.file ? `downloaded ${r.file}` : "read the graph as an SVG drawing"),
         },
 
         {

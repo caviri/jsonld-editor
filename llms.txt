@@ -74,9 +74,10 @@ get, whether edits are allowed), the next call to make, and a worked example.
 | Take things out | `quick_remove` (many nodes in one call), `delete_node` |
 | How the person sees it | `arrange_graph` (view, layout, square links), `add_canvas_note` (a note next to a node), `draw_region` / `remove_region` (a shaded, named group of nodes), `arrange_in_polygon` (spread nodes evenly inside a shape), `draw_on_canvas` (circle nodes, arrows, underline, free lines), `add_canvas_media` (a picture, GIF or video from an https link), `remove_canvas_item`, `saved_views` (save an arrangement under a name, list, apply, delete); none of these is part of the document |
 | Point the person at something | `show_in_graph` |
+| Find your way in a big graph | `focus_graph` (`{ nodes, depth }`: only what is 1–3 links around some nodes; `{ path_between: [a, b] }`: only the shortest path between two nodes, `connected: false` when there is none; `{ clear: true }`: the whole graph), `named_graphs` (`{ action: "list" | "show" | "hide", graph }`: the document's named graphs and whose nodes are on screen); views only, the document does not change |
 | Where things are on screen; notes and drawings | `get_canvas_layout` (origin bottom-left, x right, y up) |
 | Who else is here and what they selected | `get_people_and_selections` |
-| Hand the result over | `export_document`, `export_mermaid`, `download_file` |
+| Hand the result over | `export_document`, `export_mermaid`, `download_file`, `export_image` (`{ format: "svg" }` returns the picture of the graph as SVG text; `{ format: "png" }` downloads it for the person and returns its size) |
 
 ## Rules
 

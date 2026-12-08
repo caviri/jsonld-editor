@@ -22,6 +22,7 @@
     <link rel="stylesheet" href="css/collab.css">
     <link rel="stylesheet" href="css/tour.css">
     <link rel="stylesheet" href="css/named-graphs.css">
+    <link rel="stylesheet" href="css/graph-focus.css">
     <link rel="stylesheet" href="css/settings.css">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/javascript/javascript.min.js"></script>
@@ -112,6 +113,7 @@
                                 <div class="file-menu" id="menu-open">
                                     <button type="button" data-action="open-file"><strong>File…</strong><span>.jsonld .json · .ttl .nt .nq .trig · .rete</span></button>
                                     <button type="button" data-action="open-url"><strong>From URL…</strong><span>any CORS-enabled JSON-LD, RDF or .rete</span></button>
+                                    <button type="button" data-action="open-workspace"><strong>Workspace file…</strong><span>saved views, drawings, notes and node places: merged into what is open</span></button>
                                     <button type="button" data-action="enrich"><strong>Add from a graph (CONSTRUCT)…</strong><span>bring more of a .rete or RDF file into this document</span></button>
                                 </div>
                             </div>
@@ -126,6 +128,9 @@
                                     <button type="button" data-action="export" data-arg="mermaid"><strong>Mermaid diagram (.mmd)</strong><span>class diagram (schema view) or flowchart</span></button>
                                     <button type="button" data-action="export" data-arg="mermaid-md"><strong>Markdown + Mermaid (.md)</strong><span>renders on GitHub</span></button>
                                     <button type="button" data-action="export" data-arg="rete"><strong>.rete file…</strong><span>queryable single-file graph + Dataset Card</span></button>
+                                    <button type="button" data-action="export" data-arg="workspace"><strong>Workspace (.json)</strong><span>saved views, drawings, notes, node places — not the document</span></button>
+                                    <button type="button" data-export-image="png"><strong>Image (.png)</strong><span>the graph as you see it now</span></button>
+                                    <button type="button" data-export-image="svg"><strong>Image (.svg)</strong><span>the same as a vector drawing</span></button>
                                 </div>
                             </div>
                             <button class="file-btn" id="collab-connect-btn" type="button" title="Edit this graph with other people: paste the address of a collaboration server">👥 Together</button>
@@ -519,6 +524,8 @@
     <script src="js/webmcp.js"></script>
     <script src="js/welcome.js"></script>
     <script src="js/named-graphs.js"></script>
+    <script src="js/graph-focus.js"></script>
+    <script src="js/export-image.js"></script>
     <script src="js/collab-boot.js"></script>
     <script src="js/app.js"></script>
     <script src="js/panel-lock.js"></script>

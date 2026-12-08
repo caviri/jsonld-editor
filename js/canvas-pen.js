@@ -274,10 +274,18 @@ function createCanvasPen(core) {
         redraw();
     }
 
-    function clearDrawings() {
+    /** The pen lines and the texts of the current view: what "Clear drawings and text" names. */
+    function drawingsAndTexts() {
         const v = view();
-        core.dropItems(strokes().filter(s => s.v === v).map(s => s.id));
+        return strokes().filter(s => s.v === v && (s.t === "text" || (!s.t && s.pts)));
+    }
+
+    /** Take the drawings and the texts of this view away. Regions and pictures stay: each has its own "remove". */
+    function clearDrawings() {
+        const ids = drawingsAndTexts().map(s => s.id);
+        if (ids.length) core.dropItems(ids);
         redraw();
+        return ids.length;
     }
 
     // ── The pen, the eraser, the lasso and the text tool on the ink layer ──
@@ -365,5 +373,5 @@ function createCanvasPen(core) {
         erasing = false;
     }
 
-    return { textBox, nameTag, startText, closeTextInput, strokesAt, addPath, drawShape, addOutline, addNote, clearDrawings, drawItems, drawGesture, cancelStroke };
+    return { textBox, nameTag, startText, closeTextInput, strokesAt, addPath, drawShape, addOutline, addNote, clearDrawings, drawingsAndTexts, drawItems, drawGesture, cancelStroke };
 }

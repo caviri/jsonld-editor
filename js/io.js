@@ -106,6 +106,7 @@ function createIO(app) {
             const arg = item.dataset.arg;
             if (action === "new") newDocument(arg);
             else if (action === "open-file") fileInput.click();
+            else if (action === "open-workspace") workspaceInput.click();
             else if (action === "open-url") openUrlDialog();
             else if (action === "enrich") { if (source) sourceDialog("add"); else sourceInput.click(); }
             else if (action === "export") exportAs(arg);
@@ -140,6 +141,8 @@ function createIO(app) {
         try {
             if (!format || format === "jsonld") {
                 const text = await file.text();
+                // A workspace file (saved views, drawings, node places) is merged into what is open, not opened as a document.
+                if (looksLikeWorkspace(text)) { importWorkspace(text, file.name); return; }
                 app.loadText(text, file.name, { origin: "file" });
                 return;
             }
@@ -150,6 +153,46 @@ function createIO(app) {
             app.notify(`Could not open ${file.name}: ${err.message}`, "error");
         }
     }
+
+    // ── Workspace files: what was made around a document (js/canvas-views.js reads, checks and merges them) ──
+
+    const WORKSPACE_MARK = /"format"\s*:\s*"jsonld-editor-workspace"/;
+    /**
+     * Is this text a workspace file? Its own "format" at the top says so: a document that only mentions
+     * the name somewhere inside is not one. A file that names the format but is broken JSON is treated
+     * as one too, so that it is refused with a reason instead of replacing the open document.
+     */
+    function looksLikeWorkspace(text) {
+        if (!WORKSPACE_MARK.test(text)) return false;
+        const canvas = app.getCanvas && app.getCanvas();
+        if (!canvas) return false;
+        try { return canvas.isWorkspace(JSON.parse(text)); } catch (_) { return true; }
+    }
+
+    function importWorkspace(text, name) {
+        const canvas = app.getCanvas && app.getCanvas();
+        if (!canvas) { app.notify("The canvas is not ready yet: try again in a moment.", "warning"); return null; }
+        return canvas.importWorkspace(text, name);
+    }
+
+    function exportWorkspace() {
+        const canvas = app.getCanvas && app.getCanvas();
+        if (!canvas) { app.notify("The canvas is not ready yet: try again in a moment.", "warning"); return; }
+        canvas.exportWorkspace();
+    }
+
+    const workspaceInput = document.createElement("input");
+    workspaceInput.type = "file";
+    workspaceInput.accept = ".json,application/json";
+    workspaceInput.hidden = true;
+    document.body.appendChild(workspaceInput);
+    workspaceInput.addEventListener("change", async () => {
+        const file = workspaceInput.files[0];
+        workspaceInput.value = "";
+        if (!file) return;
+        // The canvas says what is wrong with a file that is not a workspace.
+        try { importWorkspace(await file.text(), file.name); } catch (err) { app.notify(`Could not read ${file.name}: ${err.message}`, "error"); }
+    });
 
     async function importRdf(input, format, name) {
         app.notify(Rete.getState() === "ready" ? `Converting ${name} to JSON-LD…` : `Loading the rete engine to read ${name}…`, "info");
@@ -362,6 +405,8 @@ function createIO(app) {
     }
 
     async function exportAs(kind) {
+        // The workspace is not the document: it can be saved whatever state the source is in.
+        if (kind === "workspace") { exportWorkspace(); return; }
         const text = app.getText();
         try { JSON.parse(text); } catch (err) { app.notify("Fix the JSON syntax errors before exporting.", "error"); return; }
         if (kind === "jsonld") { app.download(text, `${baseName()}.jsonld`, "application/ld+json"); return; }

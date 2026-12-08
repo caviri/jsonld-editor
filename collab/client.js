@@ -25,6 +25,10 @@
                   are and the drawings are shared (Yjs types "canvas-pos" and
                   "canvas-ink": not part of the document, its log or undo),
                   everyone's mouse and "cast my view" go through awareness.
+                  The saved views are the room's too (Yjs map "canvas-views",
+                  one entry for each name in small letters), and what a
+                  person's AI agent does is in their presence (`agent`), so
+                  everyone sees it.
 */
 
 import { Y, WebsocketProvider } from "./vendor/collab-deps.mjs";
@@ -235,14 +239,18 @@ export async function startCollab(host, config) {
         let lastCaretKey = "";
         const focusOf = new Map();
         const seenCasts = new Set();
+        let agentKey = "";
         provider.awareness.on("change", () => {
             if (current !== c) return;
             const canvas = host.getCanvas();
             const parts = [];
+            let agents = "";
             provider.awareness.getStates().forEach((st, clientId) => {
                 if (!st || !st.user) return;
                 parts.push([clientId, st.user, st.sel, st.focus, st.editing, st.view, st.typing]);
                 if (clientId === c.ydoc.clientID) return;
+                // Someone's AI agent did something: its number changed (js/canvas-agent.js).
+                if (st.agent) agents += `${clientId}:${typeof st.agent.n === "number" ? st.agent.n : "?"};`;
                 // Someone selected a node: a ring pulses around it.
                 if (st.focus && focusOf.get(clientId) !== st.focus && c.ready && canvas) canvas.sharedChanged("select", { id: st.focus, color: st.user.color });
                 focusOf.set(clientId, st.focus || null);
@@ -253,6 +261,7 @@ export async function startCollab(host, config) {
                 }
             });
             if (canvas) canvas.sharedChanged("cursors");
+            if (agents !== agentKey && c.ready && canvas) { agentKey = agents; canvas.sharedChanged("agent"); }
             // A cursor that moved inside the same node only redraws the cursors in the text.
             const carets = [];
             provider.awareness.getStates().forEach((st, clientId) => { if (st && st.caret && clientId !== c.ydoc.clientID) carets.push([clientId, st.caret.dl, st.caret.ch, st.fmt]); });
@@ -267,6 +276,8 @@ export async function startCollab(host, config) {
         // The shared canvas: places of the nodes, drawings.
         ydoc.getArray("canvas-ink").observe(() => { if (current === c && c.ready && host.getCanvas()) host.getCanvas().sharedChanged("ink"); });
         ydoc.getMap("canvas-pos").observe(ev => { if (current === c && c.ready && ev.transaction.origin !== CANVAS && host.getCanvas()) host.getCanvas().sharedChanged("pos"); });
+        // The saved views of the room: the list in everyone's layout menu.
+        ydoc.getMap("canvas-views").observe(() => { if (current === c && c.ready && host.getCanvas()) host.getCanvas().sharedChanged("views"); });
 
         return new Promise((resolve, reject) => {
             const timeout = setTimeout(() => { if (!c.ready) emit("status", "slow"); }, 6000);
@@ -442,6 +453,8 @@ export async function startCollab(host, config) {
     function canvasAdapter(c) {
         const ink = c.ydoc.getArray("canvas-ink");
         const pos = c.ydoc.getMap("canvas-pos");
+        const views = c.ydoc.getMap("canvas-views");
+        const viewKey = name => String(name || "").trim().toLowerCase();
         const key = (view, id) => `${view}\n${id}`;
         const live = fn => (...args) => (current === c ? fn(...args) : undefined);
         return {
@@ -453,6 +466,28 @@ export async function startCollab(host, config) {
             },
             strokes: () => ink.toArray().filter(s => s && typeof s === "object" && (Array.isArray(s.pts) || (s.t === "text" && typeof s.text === "string") || (s.t === "region" && Array.isArray(s.ids)) || (s.t === "media" && typeof s.src === "string"))),
             addStroke: live(s => c.ydoc.transact(() => ink.push([Object.assign({}, s, { by: session.user.name })]), CANVAS)),
+            // Several at once (a workspace file was imported): one change for the others.
+            addStrokes: live(list => c.ydoc.transact(() => ink.push(list.map(s => Object.assign({}, s, { by: session.user.name }))), CANVAS)),
+            // The saved views of the room, as they are stored: js/canvas-views.js checks each before it is used.
+            // One entry for each name, whatever its capitals: saving a name again replaces it for everyone.
+            views: () => { const out = []; views.forEach(v => { if (v && typeof v === "object") out.push(v); }); return out; },
+            setView: live(entry => c.ydoc.transact(() => views.set(viewKey(entry.name), Object.assign({}, entry, { by: session.user.name })), CANVAS)),
+            deleteView: live(name => c.ydoc.transact(() => {
+                const gone = [];
+                views.forEach((v, k) => { if (k === viewKey(name) || (v && viewKey(v.name) === viewKey(name))) gone.push(k); });
+                gone.forEach(k => views.delete(k));
+            }, CANVAS)),
+            // What my AI agent does, for the others to see (a small object, or null; `n` changes with every update).
+            setAgent: live(agent => { const s = localState(); if (s && (agent || s.agent)) setPresence({ agent: agent || null }); }),
+            agents: () => {
+                const out = [];
+                if (current !== c) return out;
+                c.provider.awareness.getStates().forEach((st, clientId) => {
+                    if (!st || !st.user || !st.agent || clientId === c.ydoc.clientID) return;
+                    out.push({ key: clientId, name: st.user.name, agent: st.agent });
+                });
+                return out;
+            },
             removeStrokes: live(ids => c.ydoc.transact(() => {
                 for (let i = ink.length - 1; i >= 0; i--) { const s = ink.get(i); if (s && ids.includes(s.id)) ink.delete(i, 1); }
             }, CANVAS)),
