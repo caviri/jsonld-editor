@@ -10,6 +10,7 @@
 .rag-details summary { cursor: pointer; color: var(--text-secondary); font-weight: 600; }
 .rag-pre { margin: 6px 0 0; padding: 8px 10px; max-height: 220px; overflow: auto; border: 1px solid var(--border-default); border-radius: 6px; background: var(--bg-surface-alt); font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-word; }
 .rag-results { margin-top: 8px; }
+.rag-path { margin-top: 8px; }
 .rag-list { margin: 0; padding-left: 22px; font-size: 12px; }
 .rag-list li { margin: 2px 0; }
 .rag-node { border: none; background: none; padding: 0; color: var(--accent-text, #2563eb); font: inherit; font-weight: 600; cursor: pointer; text-align: left; }

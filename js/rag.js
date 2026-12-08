@@ -291,7 +291,103 @@ function createRag(app, deps) {
         vector: "The nodes whose text is nearest to the question",
         neighbours: "The nearest nodes, plus what is linked to them (depth links away)",
         paths: "The nearest nodes, plus the nodes on the shortest paths between the best of them",
+        semantic: "The nearest nodes, plus the nodes on the paths between the best of them that stay closest to the question (a longer way round is taken when it passes through more relevant nodes)",
     };
+
+    // ── Paths by meaning ─────────────────────
+    // A path is "short" when the nodes on it are close in meaning, not when it has few links:
+    //   "smooth":   each step costs how unlike the two nodes it joins are (1 − cosine of their vectors);
+    //   "question": each step costs how far the node it reaches is from a question.
+    // A small fixed cost per link keeps a path from wandering for nothing.
+
+    const HOP = 0.05;
+    function cheapestPath(adj, from, to, cost) {
+        const dist = new Map([[from, 0]]);
+        const prev = new Map();
+        const done = new Set();
+        while (true) {
+            let cur = null; let best = Infinity;
+            dist.forEach((d, id) => { if (!done.has(id) && d < best) { best = d; cur = id; } });
+            if (cur === null) return null;
+            if (cur === to) break;
+            done.add(cur);
+            (adj.get(cur) || []).forEach(([other, pred]) => {
+                if (done.has(other)) return;
+                const d = best + HOP + cost(cur, other);
+                if (d < (dist.has(other) ? dist.get(other) : Infinity)) { dist.set(other, d); prev.set(other, [cur, pred]); }
+            });
+        }
+        const steps = [];
+        for (let at = to; at !== from; at = prev.get(at)[0]) steps.unshift({ iri: at, pred: prev.get(at)[1] });
+        return { steps, cost: dist.get(to) };
+    }
+    function fewestLinks(adj, from, to) {
+        const prev = new Map([[from, null]]);
+        const queue = [from];
+        while (queue.length && !prev.has(to)) {
+            const cur = queue.shift();
+            (adj.get(cur) || []).forEach(([other, pred]) => { if (!prev.has(other)) { prev.set(other, [cur, pred]); queue.push(other); } });
+        }
+        if (!prev.has(to)) return null;
+        const steps = [];
+        for (let at = to; at !== from; at = prev.get(at)[0]) steps.unshift({ iri: at, pred: prev.get(at)[1] });
+        return { steps };
+    }
+
+    /** A node named by its IRI, its id as written, or its label (when one node has it). */
+    function findNode(m, name) {
+        const s = String(name || "").trim();
+        if (!s) return null;
+        if (m.nodes.has(s) && m.nodes.get(s).definitions > 0) return s;
+        if (m.rawIdIndex && m.rawIdIndex.has(s)) return m.rawIdIndex.get(s);
+        const want = s.toLowerCase();
+        const hits = described(m).filter(n => labelOf(m, n.id).toLowerCase() === want);
+        return hits.length === 1 ? hits[0].id : null;
+    }
+
+    /**
+     * The path between two nodes that is shortest in meaning, next to the one with the fewest links.
+     * With a question, steps are weighed by how far each node is from the question; without, by how
+     * unlike neighbouring nodes are.
+     */
+    async function semanticPath(fromName, toName, opts = {}) {
+        const m = app.getModel();
+        if (!m) throw new Error("No document is open.");
+        const from = findNode(m, fromName); const to = findNode(m, toName);
+        if (!from || !to) throw new Error(`${from ? "The second" : "The first"} node was not found (give its label or id).`);
+        if (from === to) throw new Error("Give two different nodes.");
+        if (!indexState().ready) await buildIndex();
+        const q = String(opts.question || "").trim();
+        const qv = q ? (await vectorsFor([q])).vectors[0] : null;
+        const vec = id => index.vectors.get(id);
+        const near = (a, b) => (a && b ? Math.max(0, cosine(a, b)) : 0);
+        const cost = qv ? (u, v) => 1 - near(qv, vec(v)) : (u, v) => 1 - near(vec(u), vec(v));
+        const adj = neighbours(m);
+        const best = cheapestPath(adj, from, to, cost);
+        if (!best) return { found: false, from: labelOf(m, from), to: labelOf(m, to), mode: qv ? "question" : "smooth" };
+        const few = fewestLinks(adj, from, to);
+        const describe = steps => {
+            let prev = from; let total = 0;
+            const out = [{ iri: from, label: labelOf(m, from), relevance: qv ? Math.round(near(qv, vec(from)) * 1000) / 1000 : undefined }];
+            steps.forEach(s => {
+                const c = cost(prev, s.iri);
+                total += HOP + c;
+                out.push({ iri: s.iri, label: labelOf(m, s.iri), by: short(m, s.pred), similarityToPrevious: Math.round(near(vec(prev), vec(s.iri)) * 1000) / 1000, relevance: qv ? Math.round(near(qv, vec(s.iri)) * 1000) / 1000 : undefined, cost: Math.round((HOP + c) * 1000) / 1000 });
+                prev = s.iri;
+            });
+            return { nodes: out, links: steps.length, cost: Math.round(total * 1000) / 1000 };
+        };
+        const semantic = describe(best.steps);
+        const shortest = describe(few.steps);
+        return {
+            found: true,
+            mode: qv ? "question" : "smooth",
+            question: q || undefined,
+            semantic,
+            fewestLinks: shortest,
+            same: semantic.nodes.map(n => n.iri).join("|") === shortest.nodes.map(n => n.iri).join("|"),
+        };
+    }
 
     /**
      * Retrieve for a question. Returns { strategy, nodes: [{ iri, id, label, types, score, via }],
@@ -324,6 +420,17 @@ function createRag(app, deps) {
                     next.push(other);
                 }));
                 frontier = next;
+            }
+        } else if (strategy === "semantic") {
+            const best = seeds.slice(0, 4).map(s => s.iri);
+            const near = v => (v ? Math.max(0, cosine(qv, v)) : 0);
+            const cost = (u, v) => 1 - near(index.vectors.get(v));
+            for (let i = 0; i < best.length; i++) {
+                for (let j = i + 1; j < best.length; j++) {
+                    const p = cheapestPath(adj, best[i], best[j], cost);
+                    if (!p) continue;
+                    p.steps.slice(0, -1).forEach(s => { if (!picked.has(s.iri)) picked.set(s.iri, { iri: s.iri, score: scoreOf.get(s.iri) || 0, via: `on the path by meaning between ${labelOf(m, best[i])} and ${labelOf(m, best[j])}` }); });
+                }
             }
         } else if (strategy === "paths") {
             const best = seeds.slice(0, 4).map(s => s.iri);
@@ -505,7 +612,7 @@ function createRag(app, deps) {
         box.appendChild(el("h3", "rag-h3", "Ask"));
         const q = el("input", "wb-input"); q.type = "text"; q.id = "rag-question"; q.placeholder = "A question about this graph";
         const strat = el("select", "wb-input"); strat.id = "rag-strategy";
-        Object.keys(STRATEGIES).forEach(s => { const o = el("option", "", { vector: "Nearest nodes", neighbours: "Nearest + neighbours", paths: "Nearest + paths between them" }[s]); o.value = s; o.title = STRATEGIES[s]; strat.appendChild(o); });
+        Object.keys(STRATEGIES).forEach(s => { const o = el("option", "", { vector: "Nearest nodes", neighbours: "Nearest + neighbours", paths: "Nearest + paths between them", semantic: "Nearest + paths by meaning" }[s]); o.value = s; o.title = STRATEGIES[s]; strat.appendChild(o); });
         const kIn = el("input", "wb-input"); kIn.type = "number"; kIn.min = "1"; kIn.max = "50"; kIn.value = String(config.k); kIn.id = "rag-k";
         const dIn = el("select", "wb-input"); dIn.id = "rag-depth"; [1, 2, 3].forEach(d => { const o = el("option", "", String(d)); o.value = String(d); dIn.appendChild(o); }); dIn.value = String(config.depth);
         const rr = el("input"); rr.type = "checkbox"; rr.id = "rag-rerank";
@@ -575,6 +682,44 @@ function createRag(app, deps) {
         });
         q.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); run.click(); } });
 
+        // A path between two nodes, by meaning
+        box.appendChild(el("h3", "rag-h3", "Path by meaning between two nodes"));
+        box.appendChild(el("p", "modal-subtitle", "The usual shortest path has the fewest links. This one prefers links between nodes that are alike in meaning; with a question above, it prefers nodes that are close to the question, even if the way is longer."));
+        const chosen = (app.getSelectedNodes ? app.getSelectedNodes() : []).filter(id => app.getModel() && app.getModel().nodes.get(id));
+        const pa = el("input", "wb-input"); pa.type = "text"; pa.id = "rag-path-from"; pa.placeholder = "From: a node's label or id"; if (chosen[0]) pa.value = labelOf(app.getModel(), chosen[0]);
+        const pb = el("input", "wb-input"); pb.type = "text"; pb.id = "rag-path-to"; pb.placeholder = "To: a node's label or id"; if (chosen[1]) pb.value = labelOf(app.getModel(), chosen[1]);
+        const useQ = el("input"); useQ.type = "checkbox"; useQ.id = "rag-path-question";
+        const useQLabel = el("label", "rag-check"); useQLabel.append(useQ, document.createTextNode(" Weigh by the question above"));
+        const pathRow = el("div", "rag-grid");
+        pathRow.append(field("From", pa), field("To", pb));
+        const pathGo = el("button", "wb-btn", "Find the path"); pathGo.type = "button"; pathGo.id = "rag-path-run";
+        const pathActions = el("div", "wb-actions"); pathActions.append(pathGo, useQLabel);
+        const pathStatus = el("p", "source-status"); pathStatus.id = "rag-path-status";
+        const pathOut = el("div", "rag-results"); pathOut.id = "rag-path-results";
+        box.append(pathRow, pathActions, pathStatus, pathOut);
+        pathGo.addEventListener("click", async () => {
+            keep();
+            pathStatus.className = "source-status"; pathStatus.textContent = "Looking for the path…";
+            pathOut.innerHTML = "";
+            try {
+                const r = await semanticPath(pa.value, pb.value, { question: useQ.checked ? q.value : "" });
+                if (!r.found) { pathStatus.textContent = `No chain of links joins ${r.from} and ${r.to}.`; return; }
+                const line = (title, p) => {
+                    const w = el("div", "rag-path");
+                    const head = el("button", "rag-node", `${title}: ${p.links} link${p.links === 1 ? "" : "s"}, cost ${p.cost}`); head.type = "button"; head.title = "Show this path on the graph";
+                    head.addEventListener("click", () => app.showOnGraph(p.nodes.map(n => n.iri).filter(id => graph.hasNode(id)), { quiet: true }));
+                    w.appendChild(head);
+                    const ol = el("ol", "rag-list");
+                    p.nodes.forEach(n => ol.appendChild(el("li", "", `${n.label}${n.by ? `  ← ${n.by}, likeness ${n.similarityToPrevious}` : ""}${n.relevance !== undefined ? `, to the question ${n.relevance}` : ""}`)));
+                    w.appendChild(ol);
+                    return w;
+                };
+                pathOut.append(line("By meaning", r.semantic), line("Fewest links", r.fewestLinks));
+                pathStatus.textContent = r.same ? "The path by meaning is also the one with the fewest links." : `The path by meaning takes ${r.semantic.links} links where ${r.fewestLinks.links} would do, through nodes that are closer in meaning (cost ${r.semantic.cost} against ${r.fewestLinks.cost}).`;
+                app.showOnGraph(r.semantic.nodes.map(n => n.iri).filter(id => graph.hasNode(id)), { quiet: true });
+            } catch (err) { pathStatus.className = "source-status error"; pathStatus.textContent = err.message; }
+        });
+
         overlay.appendChild(box);
         overlay.addEventListener("click", e => { if (e.target === overlay) close(); });
         overlay.addEventListener("keydown", e => { if (e.key === "Escape") { e.stopPropagation(); close(); } });
@@ -603,6 +748,7 @@ function createRag(app, deps) {
         listModels,
         buildIndex,
         search,
+        semanticPath,
         showOnGraph,
         nodeText: id => nodeText(id),
         strategies: () => Object.assign({}, STRATEGIES),

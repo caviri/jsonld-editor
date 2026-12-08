@@ -620,7 +620,7 @@ function createAgentTools(app) {
                         "property values on one node": "set_property / remove_property / add_type",
                         "a label on a link itself": "tag_link { from, property, to, tag } (or tag inside a quick_add link)",
                         "take things out": "quick_remove { nodes } (many at once), delete_node (one)",
-                        "retrieval experiments (GraphRAG-style)": "rag_status, then rag_search { question, strategy: vector | neighbours | paths, k, depth, rerank }; rag_node_text shows what is embedded for a node. The user sets the endpoint and models in the Retrieval lab (🧪)",
+                        "retrieval experiments (GraphRAG-style)": "rag_status, then rag_search { question, strategy: vector | neighbours | paths, k, depth, rerank }; rag_path { from, to, question? } gives the path between two nodes that is shortest in meaning; rag_node_text shows what is embedded for a node. The user sets the endpoint and models in the Retrieval lab (🧪)",
                         "how the user sees it": "arrange_graph { view, layout, square_links }, add_canvas_note { near, text }, draw_region { label, nodes } (a shaded, named group; the nodes are gathered into it), arrange_in_polygon { nodes, polygon } (spread a group evenly inside a shape you place), draw_on_canvas { shapes } (circle nodes, arrows, underline, free lines), add_canvas_media { url, near } (a picture, GIF or video), remove_canvas_item { item }, saved_views { action, name } (keep an arrangement and come back to it)",
                         "questions about the data": "run_sparql (SELECT / ASK / CONSTRUCT)",
                         "rules the data must follow": "generate_shacl_shapes, validate_shacl, add_shapes_to_document",
@@ -1149,12 +1149,12 @@ function createAgentTools(app) {
         {
             name: "rag_search",
             title: "Retrieval lab: retrieve for a question",
-            description: "Retrieve the part of the graph that answers a question, and get it back as context text. strategy: \"vector\" = the k nodes whose text is nearest to the question; \"neighbours\" = those plus what is linked to them, depth links away (GraphRAG's local search); \"paths\" = those plus the nodes on the shortest paths between the best of them. rerank re-orders the candidates with the rerank model if the user chose one. Returns the nodes (with score and why each was taken), the context (each node's text, then the links among them) and its size. show (default true) highlights the nodes on the user's graph. To compare strategies, call it once per strategy with the same question. Answer the user's question from the context, and say which nodes you used.",
+            description: "Retrieve the part of the graph that answers a question, and get it back as context text. strategy: \"vector\" = the k nodes whose text is nearest to the question; \"neighbours\" = those plus what is linked to them, depth links away (GraphRAG's local search); \"paths\" = those plus the nodes on the shortest paths between the best of them; \"semantic\" = the same, but the paths prefer nodes close to the question over few links. rerank re-orders the candidates with the rerank model if the user chose one. Returns the nodes (with score and why each was taken), the context (each node's text, then the links among them) and its size. show (default true) highlights the nodes on the user's graph. To compare strategies, call it once per strategy with the same question. Answer the user's question from the context, and say which nodes you used.",
             inputSchema: {
                 type: "object",
                 properties: {
                     question: STR("The question"),
-                    strategy: STR("How to retrieve", { enum: ["vector", "neighbours", "paths"] }),
+                    strategy: STR("How to retrieve", { enum: ["vector", "neighbours", "paths", "semantic"] }),
                     k: INT("How many nearest nodes to start from (1–50)", 8),
                     depth: INT("neighbours: how many links away (1–3)", 1),
                     rerank: { type: "boolean", description: "Re-order with the rerank model", default: false },
@@ -1176,6 +1176,27 @@ function createAgentTools(app) {
                 });
             },
             summarize: (input, r) => `retrieved ${(r.nodes || []).length} nodes for a question (${r.strategy || input.strategy || "vector"})`,
+        },
+        {
+            name: "rag_path",
+            title: "Retrieval lab: a path by meaning",
+            description: "The path between two nodes that is shortest in MEANING, next to the one with the fewest links. Without a question, a step is cheap when the two nodes it joins are alike (cosine of their embeddings); with a question, a step is cheap when the node it reaches is close to the question, so the path explains how the two are connected with respect to that question. Returns both paths with, per step, the property followed, the likeness to the previous node and the closeness to the question. Needs the retrieval lab set up (rag_status).",
+            inputSchema: {
+                type: "object",
+                properties: { from: STR("The first node (label, id or IRI)"), to: STR("The second node"), question: STR("Optional: weigh the path by closeness to this question"), show: { type: "boolean", description: "Highlight the path on the graph", default: true } },
+                required: ["from", "to"],
+            },
+            annotations: { readOnlyHint: true, openWorldHint: true, untrustedContentHint: true },
+            run: async ({ from, to, question, show = true }) => {
+                if (!app.rag || !app.rag.status().configured) return fail("The retrieval lab has no endpoint yet: the user sets it with 🧪 in the graph's buttons.");
+                const a = resolveNode(from) || from; const b = resolveNode(to) || to;
+                const r = await app.rag.semanticPath(a, b, { question });
+                if (!r.found) return ok({ found: false, message: `No chain of links joins ${r.from} and ${r.to}.` });
+                const tidy = p => ({ links: p.links, cost: p.cost, nodes: p.nodes.map(n => ({ id: compactNode(n.iri), label: n.label, by: n.by, likenessToPrevious: n.similarityToPrevious, closenessToQuestion: n.relevance })) });
+                if (show && app.showOnGraph) app.showOnGraph(r.semantic.nodes.map(n => n.iri).filter(i => app.hasNode(i)), { quiet: true });
+                return ok({ found: true, mode: r.mode, sameAsFewestLinks: r.same, byMeaning: tidy(r.semantic), fewestLinks: tidy(r.fewestLinks) });
+            },
+            summarize: input => `found the path by meaning between ${input.from} and ${input.to}`,
         },
         {
             name: "export_image",
