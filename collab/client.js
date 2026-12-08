@@ -451,7 +451,7 @@ export async function startCollab(host, config) {
                 others().forEach(o => { if (!o.self && o.user.id !== session.user.id && !seen.has(o.user.id)) seen.set(o.user.id, { name: o.user.name, color: o.user.color }); });
                 return [...seen.values()];
             },
-            strokes: () => ink.toArray().filter(s => s && typeof s === "object" && (Array.isArray(s.pts) || (s.t === "text" && typeof s.text === "string"))),
+            strokes: () => ink.toArray().filter(s => s && typeof s === "object" && (Array.isArray(s.pts) || (s.t === "text" && typeof s.text === "string") || (s.t === "region" && Array.isArray(s.ids)))),
             addStroke: live(s => c.ydoc.transact(() => ink.push([Object.assign({}, s, { by: session.user.name })]), CANVAS)),
             removeStrokes: live(ids => c.ydoc.transact(() => {
                 for (let i = ink.length - 1; i >= 0; i--) { const s = ink.get(i); if (s && ids.includes(s.id)) ink.delete(i, 1); }

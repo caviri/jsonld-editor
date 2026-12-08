@@ -43,7 +43,8 @@ function createCanvasTools(deps) {
     // vibrate: a tick when a node is picked up and dropped (devices that can) · sound: the same as a soft click.
     // tags: who drew what (shared session) · square: links with right angles instead of straight lines.
     // areas: a round area behind each class, with the connections between classes drawn as one band.
-    const settings = Object.assign({ grid: true, pulse: true, vibrate: true, sound: true, tags: true, square: false, areas: true }, (() => { try { return JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"); } catch (_) { return {}; } })());
+    // curved: links drawn as arcs. detail: fewer labels as the graph gets small.
+    const settings = Object.assign({ grid: true, pulse: true, vibrate: true, sound: true, tags: true, square: false, curved: false, areas: true, detail: true, minimap: true }, (() => { try { return JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"); } catch (_) { return {}; } })());
     let textInput = null;
 
     let tool = "select";
@@ -365,7 +366,9 @@ function createCanvasTools(deps) {
     let layoutBeforeSquare = null;
 
     function applyEdgeLook() {
-        sigma.setSetting("edgeReducer", settings.square ? hideEdge : settings.areas ? paleEdge : null);
+        sigma.setSetting("edgeReducer", settings.square || settings.curved ? hideEdge : settings.areas ? paleEdge : null);
+        const cv = document.getElementById("toggle-curved-links");
+        if (cv) { cv.classList.toggle("active", settings.curved); cv.textContent = settings.curved ? "⌒ Curved links ✓" : "⌒ Curved links"; }
         const b = document.getElementById("toggle-square-links");
         if (b) { b.classList.toggle("active", settings.square); b.textContent = settings.square ? "┘ Square links ✓" : "┘ Square links"; }
         const a = document.getElementById("toggle-class-areas");
@@ -374,9 +377,94 @@ function createCanvasTools(deps) {
     }
     const applySquare = applyEdgeLook;
 
+    /** Curved links: arcs instead of straight lines (the layout stays as it is). */
+    function setCurved(on) {
+        if (Boolean(on) === settings.curved) return;
+        if (on && settings.square) setSquare(false);
+        settings.curved = Boolean(on);
+        saveSettings();
+        applyEdgeLook();
+    }
+
+    // ── Fewer labels as the graph gets small: zoomed out, the type badges go (the class
+    //    areas name the classes), then the link labels, then the labels of the small nodes. ──
+
+    function applyDetail() {
+        const ratio = sigma.getCamera().getState().ratio;
+        const level = !settings.detail ? 0 : ratio > 2.4 ? 2 : ratio > 1.35 ? 1 : 0;
+        const big = graph.order > 250;
+        window.GraphDetail = { level, hideTypePills: settings.detail && (level > 0 || areaLinksPale) };
+        const size = Math.max(big ? 9 : 0, level === 2 ? 9 : level === 1 ? 5 : 0);
+        const edgeLabels = level === 0 && !areaLinksPale ? (state.view === "schema" && !big) || graph.size <= 30 : level === 0 && graph.size <= 30;
+        if (sigma.getSetting("labelRenderedSizeThreshold") !== size) sigma.setSetting("labelRenderedSizeThreshold", size);
+        if (sigma.getSetting("renderEdgeLabels") !== edgeLabels) sigma.setSetting("renderEdgeLabels", edgeLabels);
+    }
+
+    /** The arc of a link on screen: start, control point, end. */
+    function arcOf(sa, ta) {
+        const a = toView(sa.x, sa.y);
+        const b = toView(ta.x, ta.y);
+        const dx = b.x - a.x; const dy = b.y - a.y;
+        return { a, b, c: { x: (a.x + b.x) / 2 - dy * 0.18, y: (a.y + b.y) / 2 + dx * 0.18 } };
+    }
+
+    function drawCurvedLinks(r) {
+        const labels = sigma.getSetting("renderEdgeLabels");
+        const bg = getComputedStyle(document.documentElement).getPropertyValue("--bg-graph").trim() || "#fff";
+        graph.forEachEdge((edge, attrs, source, target, sa, ta) => {
+            if (attrs.hidden || sa.hidden || ta.hidden || source === target) return;
+            const { a, b, c } = arcOf(sa, ta);
+            if (Math.max(a.x, b.x, c.x) < 0 || Math.min(a.x, b.x, c.x) > r.width || Math.max(a.y, b.y, c.y) < 0 || Math.min(a.y, b.y, c.y) > r.height) return;
+            // Stop at the edge of the target node, along the arc's own direction there.
+            const tx = b.x - c.x; const ty = b.y - c.y;
+            const tl = Math.hypot(tx, ty) || 1;
+            const ux = tx / tl; const uy = ty / tl;
+            const stop = nodeRadius(target) + 3;
+            const end = { x: b.x - ux * stop, y: b.y - uy * stop };
+            const own = attrs.color === attrs.originalColor;
+            const pale = own && areaLinksPale && sa.nodeType !== ta.nodeType;
+            const width = Math.max(1, (attrs.size || 2) * 0.7);
+            ectx.globalAlpha = pale ? 0.22 : 1;
+            ectx.strokeStyle = attrs.color || "#94a3b8";
+            ectx.fillStyle = attrs.color || "#94a3b8";
+            ectx.lineWidth = pale ? 1 : width;
+            ectx.beginPath();
+            ectx.moveTo(a.x, a.y);
+            ectx.quadraticCurveTo(c.x, c.y, end.x, end.y);
+            ectx.stroke();
+            const head = 5 + width;
+            ectx.beginPath();
+            ectx.moveTo(end.x + ux * 1.5, end.y + uy * 1.5);
+            ectx.lineTo(end.x - ux * head - uy * head * 0.55, end.y - uy * head + ux * head * 0.55);
+            ectx.lineTo(end.x - ux * head + uy * head * 0.55, end.y - uy * head - ux * head * 0.55);
+            ectx.closePath();
+            ectx.fill();
+            ectx.globalAlpha = 1;
+            if (labels && attrs.label && !pale) {
+                // The label lies along the arc, at its middle.
+                const mx = (a.x + 2 * c.x + b.x) / 4; const my = (a.y + 2 * c.y + b.y) / 4;
+                let angle = Math.atan2(b.y - a.y, b.x - a.x);
+                if (angle > Math.PI / 2 || angle < -Math.PI / 2) angle += Math.PI;
+                ectx.save();
+                ectx.translate(mx, my);
+                ectx.rotate(angle);
+                ectx.font = "10px sans-serif";
+                ectx.textAlign = "center";
+                ectx.textBaseline = "middle";
+                const tw = ectx.measureText(attrs.label).width + 6;
+                ectx.fillStyle = bg;
+                ectx.fillRect(-tw / 2, -7, tw, 14);
+                ectx.fillStyle = attrs.color || "#64748b";
+                ectx.fillText(attrs.label, 0, 0);
+                ectx.restore();
+            }
+        });
+    }
+
     /** Square links read best on rows and columns: lay the graph out in layers, and back when they go. */
     function setSquare(on) {
         if (Boolean(on) === settings.square) return;
+        if (on) settings.curved = false;
         settings.square = Boolean(on);
         saveSettings();
         remoteRender = false;                       // my layout: the others get it
@@ -499,9 +587,13 @@ function createCanvasTools(deps) {
         ectx.clearRect(0, 0, r.width, r.height);
         const paleBefore = areaLinksPale;
         drawAreas(r);
+        queueMinimap();
+        drawRegions(r);
+        applyDetail();
         drawLinkTags(r);
         // The links between areas turn pale (or back) with the next frame.
         if (paleBefore !== areaLinksPale && !settings.square) requestAnimationFrame(() => sigma.refresh());
+        if (settings.curved && (visible() || app.isPreview())) { drawCurvedLinks(r); return; }
         if (!settings.square || !visible() && !app.isPreview()) return;
         const labels = sigma.getSetting("renderEdgeLabels");
         const bg = getComputedStyle(document.documentElement).getPropertyValue("--bg-graph").trim() || "#fff";
@@ -557,12 +649,231 @@ function createCanvasTools(deps) {
         });
     }
 
+    // ── Move a group of nodes into a shape and spread them evenly inside it ──
+
+    /**
+     * Put these nodes inside the polygon (graph coordinates, flat [x, y, x, y…]; it is
+     * closed from its end to its start), evenly spaced on a honeycomb, the most connected
+     * nearest the middle. Returns how many were placed.
+     */
+    function arrangeInPolygon(ids, poly) {
+        const members = [...new Set(ids || [])].filter(id => graph.hasNode(id));
+        if (!members.length || !poly || poly.length < 6) return 0;
+        let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity; let cx = 0; let cy = 0;
+        for (let i = 0; i < poly.length; i += 2) { x0 = Math.min(x0, poly[i]); x1 = Math.max(x1, poly[i]); y0 = Math.min(y0, poly[i + 1]); y1 = Math.max(y1, poly[i + 1]); cx += poly[i]; cy += poly[i + 1]; }
+        cx /= poly.length / 2; cy /= poly.length / 2;
+        if (!(x1 > x0) || !(y1 > y0)) return 0;
+        const spots = step => {
+            const out = [];
+            let row = 0;
+            for (let y = y0 + step / 2; y < y1; y += step * 0.866, row += 1) {
+                for (let x = x0 + step / 2 + (row % 2 ? step / 2 : 0); x < x1; x += step) { const m = step * 0.3; if (insidePolygon(x, y, poly) && insidePolygon(x - m, y, poly) && insidePolygon(x + m, y, poly) && insidePolygon(x, y - m, poly) && insidePolygon(x, y + m, poly)) out.push([x, y]); }
+            }
+            return out;
+        };
+        // The widest spacing that still gives every node a place.
+        let lo = 0; let hi = Math.max(x1 - x0, y1 - y0);
+        let best = null;
+        for (let i = 0; i < 28; i++) {
+            const mid = (lo + hi) / 2;
+            const s = spots(mid);
+            if (s.length >= members.length) { best = s; lo = mid; } else hi = mid;
+        }
+        if (!best) best = [[cx, cy]];
+        // Keep the places nearest the middle of the shape; the busiest nodes get the most central.
+        best.sort((a, b) => Math.hypot(a[0] - cx, a[1] - cy) - Math.hypot(b[0] - cx, b[1] - cy));
+        const order = members.slice().sort((a, b) => graph.degree(b) - graph.degree(a));
+        order.forEach((id, k) => {
+            const p = best[Math.min(k, best.length - 1)];
+            graph.setNodeAttribute(id, "x", p[0]);
+            graph.setNodeAttribute(id, "y", p[1]);
+        });
+        if (ui.stopLayout) ui.stopLayout();
+        publish(members);
+        members.slice(0, 60).forEach(id => pulse(id, penColor));
+        sigma.refresh();
+        return members.length;
+    }
+
+    /** A closed outline kept on the canvas like a drawing (graph coordinates). Returns its id. */
+    function addOutline(poly, colour) {
+        if (strokes().length >= MAX_STROKES) return null;
+        const s = { id: Math.random().toString(36).slice(2, 10), v: view(), c: colour || penColor, w: 2, pts: poly.concat(poly.slice(0, 2)).map(round) };
+        if (shared) shared.addStroke(s); else localStrokes.push(s);
+        redraw();
+        return s.id;
+    }
+
+    // ── Minimap: the whole graph in the bottom-left corner, with a frame for what is on
+    //    screen. Click or drag in it to go there. ──
+
+    const MAP_W = 190; const MAP_H = 124;
+    const map = document.createElement("canvas");
+    map.id = "graph-minimap";
+    map.width = MAP_W * 2; map.height = MAP_H * 2;
+    map.title = "The whole graph. Click or drag to move the view";
+    container.appendChild(map);
+    const mctx = map.getContext("2d");
+    let mapFit = null;                    // { x0, y1, k, ox, oy }: graph → minimap
+    let mapQueued = false;
+
+    function drawMinimap() {
+        mapQueued = false;
+        const show = settings.minimap && (visible() || app.isPreview()) && graph.order > 0;
+        map.hidden = !show;
+        if (!show) return;
+        let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity;
+        graph.forEachNode((id, a) => { if (a.hidden) return; x0 = Math.min(x0, a.x); x1 = Math.max(x1, a.x); y0 = Math.min(y0, a.y); y1 = Math.max(y1, a.y); });
+        if (!Number.isFinite(x0)) { map.hidden = true; return; }
+        const pad = 10;
+        const k = Math.min((MAP_W - pad * 2) / Math.max(1e-9, x1 - x0), (MAP_H - pad * 2) / Math.max(1e-9, y1 - y0));
+        const ox = (MAP_W - (x1 - x0) * k) / 2; const oy = (MAP_H - (y1 - y0) * k) / 2;
+        mapFit = { x0, y1, k, ox, oy };
+        const mx = x => ox + (x - x0) * k; const my = y => oy + (y1 - y) * k;
+        mctx.setTransform(2, 0, 0, 2, 0, 0);
+        mctx.clearRect(0, 0, MAP_W, MAP_H);
+        if (graph.size <= 3000) {
+            mctx.strokeStyle = "rgba(100, 116, 139, 0.3)";
+            mctx.lineWidth = 0.5;
+            mctx.beginPath();
+            graph.forEachEdge((e, attrs, s, t, sa, ta) => { if (attrs.hidden || sa.hidden || ta.hidden) return; mctx.moveTo(mx(sa.x), my(sa.y)); mctx.lineTo(mx(ta.x), my(ta.y)); });
+            mctx.stroke();
+        }
+        const rad = Math.max(1.2, Math.min(3.2, 22 / Math.sqrt(graph.order)));
+        graph.forEachNode((id, a) => { if (a.hidden) return; mctx.fillStyle = a.originalColor || a.color || "#94a3b8"; mctx.beginPath(); mctx.arc(mx(a.x), my(a.y), rad, 0, Math.PI * 2); mctx.fill(); });
+        // What is on screen now.
+        const r = container.getBoundingClientRect();
+        const a = sigma.viewportToGraph({ x: 0, y: 0 });
+        const b = sigma.viewportToGraph({ x: r.width, y: r.height });
+        const fx = Math.max(1, Math.min(mx(a.x), mx(b.x))); const fy = Math.max(1, Math.min(my(a.y), my(b.y)));
+        const fw = Math.min(MAP_W - 1, Math.max(mx(a.x), mx(b.x))) - fx; const fh = Math.min(MAP_H - 1, Math.max(my(a.y), my(b.y))) - fy;
+        if (fw > 2 && fh > 2) {
+            mctx.fillStyle = "rgba(59, 130, 246, 0.1)";
+            mctx.strokeStyle = "rgba(59, 130, 246, 0.9)";
+            mctx.lineWidth = 1.2;
+            mctx.fillRect(fx, fy, fw, fh);
+            mctx.strokeRect(fx, fy, fw, fh);
+        }
+    }
+    function queueMinimap() { if (!mapQueued) { mapQueued = true; requestAnimationFrame(drawMinimap); } }
+
+    /** Put this point of the graph in the middle of the screen. */
+    function centreOn(gx, gy) {
+        const r = container.getBoundingClientRect();
+        const from = sigma.viewportToFramedGraph(sigma.graphToViewport({ x: gx, y: gy }));
+        const to = sigma.viewportToFramedGraph({ x: r.width / 2, y: r.height / 2 });
+        const cam = sigma.getCamera();
+        const st = cam.getState();
+        cam.setState({ x: st.x + from.x - to.x, y: st.y + from.y - to.y });
+    }
+    let mapDrag = false;
+    const mapGo = e => {
+        if (!mapFit) return;
+        const b = map.getBoundingClientRect();
+        const px = (e.clientX - b.left) * (MAP_W / b.width); const py = (e.clientY - b.top) * (MAP_H / b.height);
+        centreOn(mapFit.x0 + (px - mapFit.ox) / mapFit.k, mapFit.y1 - (py - mapFit.oy) / mapFit.k);
+    };
+    map.addEventListener("pointerdown", e => { if (e.button !== 0) return; e.preventDefault(); e.stopPropagation(); mapDrag = true; map.setPointerCapture(e.pointerId); mapGo(e); });
+    map.addEventListener("pointermove", e => { if (mapDrag) mapGo(e); });
+    const mapEnd = () => { mapDrag = false; };
+    map.addEventListener("pointerup", mapEnd);
+    map.addEventListener("pointercancel", mapEnd);
+    ["mousedown", "click", "wheel", "contextmenu"].forEach(t => map.addEventListener(t, e => e.stopPropagation()));
+
+    // ── Regions: a shaded part of the canvas around a set of nodes, with a name. Kept with
+    //    the drawings ({ t: "region", ids, label }); it follows its nodes wherever they go. ──
+
+    /** The box of a region on screen (around the nodes it holds that are visible), or null. */
+    function regionBox(s) {
+        let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity; let n = 0;
+        (s.ids || []).forEach(id => {
+            if (!graph.hasNode(id)) return;
+            const a = graph.getNodeAttributes(id);
+            if (a.hidden) return;
+            const p = toView(a.x, a.y);
+            const rad = nodeRadius(id) + 26;
+            x0 = Math.min(x0, p.x - rad); x1 = Math.max(x1, p.x + rad); y0 = Math.min(y0, p.y - rad - 6); y1 = Math.max(y1, p.y + rad + 10);
+            n += 1;
+        });
+        return n ? { x: x0, y: y0, w: x1 - x0, h: y1 - y0, n } : null;
+    }
+
+    function drawRegions(r) {
+        if (!(visible() || app.isPreview())) return;
+        const v = view();
+        strokes().forEach(s => {
+            if (s.t !== "region" || s.v !== v) return;
+            const b = regionBox(s);
+            if (!b || b.x > r.width || b.y > r.height || b.x + b.w < 0 || b.y + b.h < 0) return;
+            const hex = /^#[0-9a-f]{6}$/i.test(s.c || "") ? s.c : "#7c3aed";
+            ectx.save();
+            ectx.beginPath();
+            if (ectx.roundRect) ectx.roundRect(b.x, b.y, b.w, b.h, 18); else ectx.rect(b.x, b.y, b.w, b.h);
+            ectx.fillStyle = `${hex}1c`;
+            ectx.fill();
+            ectx.setLineDash([7, 5]);
+            ectx.strokeStyle = `${hex}99`;
+            ectx.lineWidth = 1.5;
+            ectx.stroke();
+            ectx.setLineDash([]);
+            const text = `${String(s.label || "Region").slice(0, 60)} · ${b.n}${s.by ? ` — ${s.by}` : ""}`;
+            ectx.font = "700 12px system-ui, -apple-system, 'Segoe UI', sans-serif";
+            ectx.textAlign = "left";
+            ectx.textBaseline = "bottom";
+            ectx.fillStyle = hex;
+            ectx.fillText(text, b.x + 12, b.y - 4);
+            ectx.restore();
+        });
+    }
+
+    function regionAt(x, y) {
+        const v = view();
+        return strokes().filter(s => s.t === "region" && s.v === v).find(s => { const b = regionBox(s); return b && x >= b.x && x <= b.x + b.w && y >= b.y - 18 && y <= b.y + b.h; }) || null;
+    }
+
+    function removeItem(id) {
+        if (shared) shared.removeStrokes([id]); else localStrokes = localStrokes.filter(s => s.id !== id);
+        sigma.refresh();
+    }
+
+    /** Shade a part of the canvas around these nodes; gather pulls them together first. Returns the region's id. */
+    function addRegion({ label, ids, colour, gather }) {
+        const members = [...new Set(ids || [])].filter(id => graph.hasNode(id)).slice(0, 400);
+        if (!members.length || strokes().length >= MAX_STROKES) return null;
+        if (gather && members.length > 1) {
+            // Together around their own middle, the most connected in the centre, at the spacing the rest of the graph has.
+            let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity;
+            graph.forEachNode((id, a) => { if (a.hidden) return; x0 = Math.min(x0, a.x); x1 = Math.max(x1, a.x); y0 = Math.min(y0, a.y); y1 = Math.max(y1, a.y); });
+            const gap = Math.max(1e-6, Math.hypot(x1 - x0, y1 - y0) / Math.sqrt(Math.max(4, graph.order)) * 0.42);
+            let cx = 0; let cy = 0;
+            members.forEach(id => { const a = graph.getNodeAttributes(id); cx += a.x; cy += a.y; });
+            cx /= members.length; cy /= members.length;
+            members.slice().sort((a, b) => graph.degree(b) - graph.degree(a)).forEach((id, k) => {
+                const rr = gap * 0.62 * Math.sqrt(k + 0.5);
+                graph.setNodeAttribute(id, "x", cx + rr * Math.cos(k * 2.399963));
+                graph.setNodeAttribute(id, "y", cy + rr * Math.sin(k * 2.399963));
+            });
+            publish(members);
+        }
+        const s = { id: Math.random().toString(36).slice(2, 10), v: view(), t: "region", ids: members, label: String(label || "Region").trim().slice(0, 60), c: colour || penColor };
+        if (shared) shared.addStroke(s); else localStrokes.push(s);
+        sigma.refresh();
+        return s.id;
+    }
+
     // ── Tags on links: a small label that lies along the link, so it tilts with it ──
 
     /** The line of a link on screen: straight, or with right angles when square links are on. */
     function linkPath(sa, ta) {
         const a = toView(sa.x, sa.y);
         const b = toView(ta.x, ta.y);
+        if (settings.curved) {
+            // The arc as a few straight pieces (an even number, so one of them holds the middle).
+            const arc = arcOf(sa, ta);
+            const pts = [];
+            for (let i = 0; i <= 9; i++) { const t = i / 9; const u = 1 - t; pts.push([u * u * arc.a.x + 2 * u * t * arc.c.x + t * t * arc.b.x, u * u * arc.a.y + 2 * u * t * arc.c.y + t * t * arc.b.y]); }
+            return pts;
+        }
         if (!settings.square) return [[a.x, a.y], [b.x, b.y]];
         const dx = b.x - a.x; const dy = b.y - a.y;
         return Math.abs(dx) >= Math.abs(dy)
@@ -578,7 +889,8 @@ function createCanvasTools(deps) {
             const path = linkPath(sa, ta);
             // The longest piece carries the tags.
             let best = 0; let len = -1;
-            for (let i = 0; i + 1 < path.length; i++) { const l = Math.hypot(path[i + 1][0] - path[i][0], path[i + 1][1] - path[i][1]); if (l > len) { len = l; best = i; } }
+            if (settings.curved) { best = 4; len = Math.hypot(path[9][0] - path[0][0], path[9][1] - path[0][1]); }
+            else for (let i = 0; i + 1 < path.length; i++) { const l = Math.hypot(path[i + 1][0] - path[i][0], path[i + 1][1] - path[i][1]); if (l > len) { len = l; best = i; } }
             const p = path[best]; const q = path[best + 1];
             const mx = (p[0] + q[0]) / 2; const my = (p[1] + q[1]) / 2;
             if (mx < -60 || mx > r.width + 60 || my < -60 || my > r.height + 60) return;
@@ -1011,7 +1323,14 @@ function createCanvasTools(deps) {
         ar.className = "layout-menu-toggle";
         ar.title = "A soft area behind each class and one band for the links between two classes (when the classes are apart)";
         ar.addEventListener("click", e => { e.stopPropagation(); settings.areas = !settings.areas; saveSettings(); applyEdgeLook(); });
+        const cu = document.createElement("button");
+        cu.type = "button";
+        cu.id = "toggle-curved-links";
+        cu.className = "layout-menu-toggle";
+        cu.title = "Draw the links as arcs: links between the same nodes separate, and crossings are easier to follow";
+        cu.addEventListener("click", e => { e.stopPropagation(); setCurved(!settings.curved); });
         layoutMenu.appendChild(ar);
+        layoutMenu.appendChild(cu);
         layoutMenu.appendChild(sq);
     }
 
@@ -1095,6 +1414,12 @@ function createCanvasTools(deps) {
         };
         const section = text => menu.appendChild(el("div", "canvas-menu-title", text));
 
+        const region = node ? null : regionAt(p.x, p.y);
+        if (region) {
+            section(`Region: ${String(region.label || "").slice(0, 40)}`);
+            item("➰", "Select its nodes", () => selectNodes((region.ids || []).filter(id => graph.hasNode(id)), "the region"));
+            item("🧽", "Remove this region", () => removeItem(region.id), { hint: "Only the shading goes: the nodes stay" });
+        }
         const link = node ? null : linkAt(p.x, p.y);
         if (link && link.attrs.edgeType && !app.isPreview()) {
             section(`Link: ${String(link.attrs.label || "").slice(0, 40)}`);
@@ -1107,6 +1432,7 @@ function createCanvasTools(deps) {
             const inside = nodesInside(under.pts);
             section(under.by ? `Drawing by ${String(under.by).slice(0, 30)}` : "This drawing");
             item("➰", `Select the ${inside.length} node${inside.length === 1 ? "" : "s"} inside`, () => selectNodes(inside, "the drawing"), { hint: "The drawing is closed from its end to its start" });
+            { const chosen = app.getSelectedNodes ? app.getSelectedNodes() : []; if (chosen.length) item("🧲", `Move the ${chosen.length} selected node${chosen.length === 1 ? "" : "s"} inside`, () => { const n = arrangeInPolygon(chosen, under.pts); notify(n ? `Arranged ${n} node${n === 1 ? "" : "s"} inside the drawing.` : "Draw a closed shape first.", n ? "success" : "info"); }, { hint: "The selected nodes are spread evenly inside this shape" }); }
             item("🧽", "Erase this drawing", () => { if (shared) shared.removeStrokes([under.id]); else localStrokes = localStrokes.filter(s => s.id !== under.id); redraw(); });
         }
         if (node) {
@@ -1394,6 +1720,11 @@ function createCanvasTools(deps) {
         /** The pick-up or drop click ("pick" | "drop"), as the settings allow. */
         tick,
         nodesInside,
+        arrangeInPolygon,
+        addOutline,
+        addRegion,
+        removeRegion: id => { const s = strokes().find(x => x.id === id && x.t === "region"); if (s) removeItem(id); return Boolean(s); },
+        regions: () => strokes().filter(s => s.t === "region" && s.v === view()).map(s => ({ id: s.id, label: s.label, by: s.by || null, colour: s.c || null, nodes: (s.ids || []).filter(id => graph.hasNode(id)) })),
         agentTouched,
         agentAt,
         agentMarks: () => Object.fromEntries(agentMarks),
@@ -1429,6 +1760,8 @@ function createCanvasTools(deps) {
             updateGrid();
             if (key === "square") { settings.square = !settings.square; setSquare(!settings.square); }
             if (key === "areas") applyEdgeLook();
+            if (key === "curved") { settings.curved = !settings.curved; setCurved(!settings.curved); }
+            if (key === "detail" || key === "minimap") sigma.refresh();
             redraw();
             if (key === "sound" && value) { tick("pick"); setTimeout(() => tick("drop"), 260); }
         },

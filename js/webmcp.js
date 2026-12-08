@@ -619,7 +619,7 @@ function createAgentTools(app) {
                         "property values on one node": "set_property / remove_property / add_type",
                         "a label on a link itself": "tag_link { from, property, to, tag } (or tag inside a quick_add link)",
                         "take things out": "quick_remove { nodes } (many at once), delete_node (one)",
-                        "how the user sees it": "arrange_graph { view, layout, square_links }, add_canvas_note { near, text }",
+                        "how the user sees it": "arrange_graph { view, layout, square_links }, add_canvas_note { near, text }, draw_region { label, nodes } (a shaded, named group; the nodes are gathered into it), arrange_in_polygon { nodes, polygon } (spread a group evenly inside a shape you place)",
                         "questions about the data": "run_sparql (SELECT / ASK / CONSTRUCT)",
                         "rules the data must follow": "generate_shacl_shapes, validate_shacl, add_shapes_to_document",
                         "where things are on screen, notes and drawings": "get_canvas_layout",
@@ -1040,6 +1040,7 @@ function createAgentTools(app) {
                 const texts = [];
                 const drawings = [];
                 items.forEach(s => {
+                    if (s.t === "region") return;
                     if (s.t === "text") { texts.push(Object.assign({ text: s.text, by: s.by || null, colour: s.c || null, nearestNode: nearest(s.x, s.y) }, at(s.x, s.y))); return; }
                     const pts = [];
                     for (let i = 0; i + 1 < (s.pts || []).length; i += 2) pts.push([s.pts[i], s.pts[i + 1]]);
@@ -1068,6 +1069,7 @@ function createAgentTools(app) {
                     nodes: nodes.slice(0, Math.max(1, Math.min(limit, 5000))).map(n => Object.assign({ id: compactNode(n.id), label: n.label, type: n.type }, at(n.x, n.y))),
                     texts,
                     drawings,
+                    regions: (canvas.regions ? canvas.regions() : []).map(g => ({ id: g.id, label: g.label, by: g.by, nodes: g.nodes.map(compactNode) })),
                 });
             },
         },
@@ -1733,6 +1735,81 @@ function createAgentTools(app) {
             summarize: (input, r) => `added ${(r.classes || []).length} classes, ${(r.instances || []).length} instances, ${r.links || 0} links`,
         },
         {
+            name: "draw_region",
+            title: "Shade a region around nodes",
+            description: "Shade a part of the canvas around a set of nodes and give it a name, e.g. \"Core team\" or \"To review\". With gather (default true) the nodes are first pulled together into one place, so the region is compact. The region follows its nodes, everyone in the room sees it, and it is NOT part of the document. Use it to group what belongs together or to show the user where to look. remove_region takes it away; get_canvas_layout lists the regions.",
+            inputSchema: {
+                type: "object",
+                properties: {
+                    label: STR("The name shown on the region"),
+                    nodes: ARR("The nodes to put in it (label, prefixed name or IRI)"),
+                    gather: { type: "boolean", description: "Pull the nodes together first", default: true },
+                    colour: STR("Hex colour like #0ea5e9 (default: violet)"),
+                },
+                required: ["label", "nodes"],
+            },
+            annotations: { readOnlyHint: true },
+            run: ({ label, nodes = [], gather = true, colour }) => {
+                const ids = []; const notOnGraph = [];
+                nodes.forEach(n => { let iri = null; try { iri = resolveNode(n); } catch (_) { iri = null; } if (iri && app.hasNode(iri)) ids.push(iri); else notOnGraph.push(n); });
+                if (!ids.length) return fail("None of these nodes is on the graph in this view (arrange_graph can change the view).");
+                const canvas = app.getCanvas && app.getCanvas();
+                const id = canvas ? canvas.addRegion({ label, ids, gather, colour: /^#[0-9a-f]{6}$/i.test(colour || "") ? colour : "#7c3aed" }) : null;
+                return id ? ok({ region: id, label, nodes: ids.map(compactNode), notOnGraph }) : fail("The region could not be drawn (the canvas is full).");
+            },
+            summarize: (input, r) => `shaded the region ${input.label} (${(r.nodes || []).length} nodes)`,
+        },
+        {
+            name: "arrange_in_polygon",
+            title: "Move nodes into a shape",
+            description: "Move a group of nodes into a polygon on the canvas and spread them evenly inside it (the most connected nearest the middle). The polygon is a list of [x, y] corners in the coordinates of get_canvas_layout (origin bottom-left, x right, y up) — call that first to see where there is room. With outline (default true) the shape is also drawn on the canvas so the user sees it. Only the picture changes, never the document.",
+            inputSchema: {
+                type: "object",
+                properties: {
+                    nodes: ARR("The nodes to move (label, prefixed name or IRI)"),
+                    polygon: { type: "array", description: "At least three corners: [[x, y], [x, y], …]", items: { type: "array", items: { type: "number" } } },
+                    outline: { type: "boolean", description: "Draw the shape on the canvas", default: true },
+                    colour: STR("Hex colour of the outline (default: violet)"),
+                },
+                required: ["nodes", "polygon"],
+            },
+            annotations: { readOnlyHint: true },
+            run: ({ nodes = [], polygon = [], outline = true, colour }) => {
+                const canvas = app.getCanvas && app.getCanvas();
+                if (!canvas || app.isDiagram()) return fail("The network view is not on screen.");
+                const corners = polygon.filter(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]));
+                if (corners.length < 3) return fail("Give at least three corners: [[x, y], [x, y], [x, y]].");
+                const ids = []; const notOnGraph = [];
+                nodes.forEach(n => { let iri = null; try { iri = resolveNode(n); } catch (_) { iri = null; } if (iri && app.hasNode(iri)) ids.push(iri); else notOnGraph.push(n); });
+                if (!ids.length) return fail("None of these nodes is on the graph in this view.");
+                // The same origin get_canvas_layout uses: the bottom-left corner of everything drawn.
+                let x0 = Infinity; let y0 = Infinity;
+                app.nodePositions().forEach(n => { if (n.hidden || !Number.isFinite(n.x)) return; x0 = Math.min(x0, n.x); y0 = Math.min(y0, n.y); });
+                canvas.items().forEach(s => { if (s.t === "text") { x0 = Math.min(x0, s.x); y0 = Math.min(y0, s.y); } else for (let i = 0; i + 1 < (s.pts || []).length; i += 2) { x0 = Math.min(x0, s.pts[i]); y0 = Math.min(y0, s.pts[i + 1]); } });
+                const poly = [];
+                corners.forEach(p => poly.push(p[0] + x0, p[1] + y0));
+                const placed = canvas.arrangeInPolygon(ids, poly);
+                if (!placed) return fail("The polygon has no area.");
+                // The shape may be off screen: bring the view over what moved.
+                try { if (app.showOnGraph) app.showOnGraph(ids, { quiet: true }); } catch (_) { /* only the view */ }
+                const drawn = outline ? canvas.addOutline(poly, /^#[0-9a-f]{6}$/i.test(colour || "") ? colour : "#7c3aed") : null;
+                return ok({ placed, nodes: ids.map(compactNode), notOnGraph, outline: drawn });
+            },
+            summarize: (input, r) => `moved ${r.placed || 0} nodes into a shape`,
+        },
+        {
+            name: "remove_region",
+            title: "Remove a region",
+            description: "Take away a shaded region by its id (from draw_region or get_canvas_layout). The nodes stay where they are.",
+            inputSchema: { type: "object", properties: { region: STR("The region's id") }, required: ["region"] },
+            annotations: { readOnlyHint: true },
+            run: ({ region }) => {
+                const canvas = app.getCanvas && app.getCanvas();
+                return canvas && canvas.removeRegion(String(region)) ? ok({ removed: region }) : fail(`No region "${region}" in this view.`);
+            },
+            summarize: input => `removed the region ${input.region}`,
+        },
+        {
             name: "tag_link",
             title: "Tag a link",
             description: "Put a short label on one link (edge) of the graph, e.g. \"since 2019\" or \"to verify\". It is drawn along the link. In the document it is standard RDF: an rdf:Statement naming the triple (rdf:subject, rdf:predicate, rdf:object) with the tag as rdfs:label, so SPARQL can read it. The link must exist. quick_add accepts the same as {from, property, to, tag}.",
@@ -2060,7 +2137,7 @@ function createAgentTools(app) {
         if (def.name === "run_sparql" && input.query) {
             app.setEditorSection("sparql");
             await sleep(350);
-            await typeInto(editors.sparql, String(input.query));
+            await typeInto(editors.sparql, prettySparql(String(input.query)));
             await sleep(300);
             // The same run a person gets with Run ▶: the result appears under the query.
             try { await app.tools.runSparql(); } catch (_) { /* the tool reports the error */ }

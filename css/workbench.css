@@ -2981,3 +2981,22 @@ p.welcome-foot { cursor: default; }
 #agent-chip.working .agent-chip-face { animation: collab-pulse 1.4s ease-in-out infinite; }
 .agent-chip-text { border: none; background: none; padding: 0; color: var(--text-primary); font: inherit; font-weight: 600; cursor: pointer; }
 .agent-chip-clear { border: none; background: none; padding: 0 2px; color: var(--text-secondary); font-size: 11px; cursor: pointer; }
+
+/* ── Minimap in the bottom-left corner of the graph ── */
+#graph-minimap {
+    position: absolute;
+    left: 14px;
+    bottom: 52px;
+    z-index: 24;
+    width: 190px;
+    height: 124px;
+    border: 1px solid var(--border-default);
+    border-radius: 8px;
+    background: var(--bg-surface);
+    box-shadow: var(--shadow-sm);
+    opacity: 0.92;
+    cursor: crosshair;
+    touch-action: none;
+}
+#graph-minimap[hidden] { display: none; }
+@media (max-width: 760px) { #graph-minimap { width: 120px; height: 78px; } }

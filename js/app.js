@@ -114,7 +114,7 @@
         }
 
         // Type badge above the node (skipped for external IRIs).
-        if (!data.external && data.nodeType) {
+        if (!data.external && data.nodeType && !(window.GraphDetail && window.GraphDetail.hideTypePills)) {
             const badgeFontSize = Math.max(8, fontSize - 3);
             context.font = `bold ${badgeFontSize}px ${font}`;
             const text = data.nodeType.length > 28 ? data.nodeType.slice(0, 27) + "…" : data.nodeType;

@@ -176,6 +176,12 @@ function createTools(app) {
         reasonLabel.appendChild(document.createTextNode(" OWL 2 QL reasoning"));
         reasonLabel.title = "Answer with subclass/subproperty/domain/range entailment (query rewriting)";
         bar.appendChild(reasonLabel);
+        const pretty = el("button", "tool-btn", "Format");
+        pretty.type = "button";
+        pretty.id = "sparql-format-btn";
+        pretty.title = "Lay the query out over several lines, one pattern per line";
+        pretty.addEventListener("click", () => { const now = sparqlEditor.getValue(); const next = prettySparql(now); if (next !== now) sparqlEditor.setValue(next); });
+        bar.appendChild(pretty);
         const run = el("button", "tool-btn primary", "Run ▶");
         run.type = "button";
         run.title = "Run (Ctrl+Enter)";

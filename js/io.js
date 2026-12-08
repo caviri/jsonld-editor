@@ -236,6 +236,7 @@ function createIO(app) {
         const chips = mk("div", "source-chips");
         const chip = (label, title, text) => { const b = mk("button", "wb-mini-btn", label); b.type = "button"; b.title = title; b.addEventListener("click", () => { query.value = text; query.focus(); }); chips.appendChild(b); };
         chip("Everything", "The whole graph", ALL);
+        { const f = mk("button", "wb-mini-btn", "Format"); f.type = "button"; f.title = "Lay the query out over several lines"; f.addEventListener("click", () => { query.value = prettySparql(query.value); }); chips.appendChild(f); }
         chip("Classes and properties", "Only the ontology: classes, properties and what is said about them", "PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>\nPREFIX owl: <http://www.w3.org/2002/07/owl#>\nPREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>\nCONSTRUCT { ?s ?p ?o }\nWHERE {\n  VALUES ?t { owl:Class rdfs:Class owl:ObjectProperty owl:DatatypeProperty rdf:Property owl:Ontology }\n  ?s a ?t ; ?p ?o\n}");
         source.classes.forEach(([iri, n]) => chip(`${iri.split(/[#/]/).pop() || iri} · ${n}`, `Everything about the ${n} things of type ${iri}`, `CONSTRUCT { ?s ?p ?o }\nWHERE { ?s a <${iri}> ; ?p ?o }${n > 500 ? "\nLIMIT 2000" : ""}`));
         chip("Around what is here", "What the source says about the things already in the document (edit the IRI)", "CONSTRUCT { ?s ?p ?o }\nWHERE {\n  VALUES ?s { <https://example.org/thing> }\n  ?s ?p ?o\n}");
