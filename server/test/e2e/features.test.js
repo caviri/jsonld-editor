@@ -980,6 +980,14 @@ test("SPARQL Format: a one-line query is laid out over lines; formatting twice c
     const oneLine = "prefix schema: <http://schema.org/> select distinct ?p ?name (count(?c) as ?n) where { ?p a schema:Person ; schema:name ?name . optional { ?p <http://example.org/has> ?c } filter(?name != \"x y\") } group by ?p ?name order by desc(?n) limit 5";
     await page.evaluate(q => jsonldEditor.app.tools.editors().sparql.setValue(q), oneLine);
     await page.evaluate(() => document.getElementById("sparql-format-btn").scrollIntoView());
+    // The editor panel slides open: a click sent while it moves lands beside the button.
+    await page.waitForFunction(() => {
+        const b = document.getElementById("sparql-format-btn").getBoundingClientRect();
+        const now = Math.round(b.left) + "," + Math.round(b.top);
+        const same = window.__formatBtnAt === now;
+        window.__formatBtnAt = now;
+        return same && document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2) === document.getElementById("sparql-format-btn");
+    }, { polling: 120 });
     await page.click("#sparql-format-btn");
     const formatted = await page.evaluate(() => jsonldEditor.app.tools.editors().sparql.getValue());
     assert.equal(formatted, [
