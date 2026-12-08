@@ -779,8 +779,9 @@ function createCanvasTools(deps) {
                 mediaLayer.appendChild(box);
                 mediaEls.set(s.id, box);
             }
-            const a = toView(s.x, s.y);
-            const b = toView(s.x + (s.w || 1), s.y);
+            const m = moving && moving.item.id === s.id ? moving.item : s;
+            const a = toView(m.x, m.y);
+            const b = toView(m.x + (s.w || 1), m.y);
             box.style.left = `${a.x}px`;
             box.style.top = `${a.y}px`;
             box.style.width = `${Math.max(24, Math.abs(b.x - a.x))}px`;
@@ -1397,7 +1398,7 @@ function createCanvasTools(deps) {
         const v = view();
         strokes().forEach(s => {
             if (s.v !== v) return;
-            if (s.t === "text") drawText(s);
+            if (s.t === "text") drawText(moving && moving.item.id === s.id ? moving.item : s);
             else if (s.pts && s.pts.length >= 2) strokePath(viewportPoints(s), s.c || "#e11d48", s.w || 3);
             // Who made it, next to where it starts (shared session).
             if (settings.tags && s.by) {
@@ -1635,6 +1636,66 @@ function createCanvasTools(deps) {
         const diagramToggle = document.getElementById("toggle-diagram");
         if (diagramToggle) diagramToggle.addEventListener("click", () => setTimeout(() => sigma.refresh(), 80));
     }
+
+    // Texts and pictures can be dragged to another place (select and move tools), like a node.
+    let moving = null;                 // { item: a copy with the new place, id, last, moved }
+    function itemAt(x, y) {
+        const v = view();
+        const media = mediaAt(x, y);
+        if (media) return media;
+        return strokes().filter(s => s.t === "text" && s.v === v).reverse().find(s => { const b = textBox(s); return x >= b.x - 4 && x <= b.x + b.w + 4 && y >= b.y - 4 && y <= b.y + b.h + 4; }) || null;
+    }
+    container.addEventListener("pointerdown", e => {
+        if (e.button !== 0 || (tool !== "select" && tool !== "move") || !visible()) return;
+        if (!(e.target === ink || sigmaContainer.contains(e.target) || mediaLayer.contains(e.target))) return;
+        if (e.target.tagName === "VIDEO") return;                       // its own controls
+        if (hovered && graph.hasNode(hovered)) return;                   // a node is under the mouse: that is what moves
+        const p = localPoint(e);
+        const item = itemAt(p.x, p.y);
+        if (!item) return;
+        e.preventDefault();
+        e.stopPropagation();
+        closeMenu();
+        moving = { item: Object.assign({}, item), pointer: e.pointerId, last: p, moved: false };
+        container.setPointerCapture(e.pointerId);
+        container.classList.add("moving-item");
+    }, true);
+    container.addEventListener("pointermove", e => {
+        if (!moving || e.pointerId !== moving.pointer) {
+            // A hint that this can be picked up.
+            if (!moving && !panning && (tool === "select" || tool === "move") && e.buttons === 0) { const p = localPoint(e); container.classList.toggle("over-item", !(hovered && graph.hasNode(hovered)) && Boolean(itemAt(p.x, p.y))); }
+            return;
+        }
+        e.stopPropagation();
+        const p = localPoint(e);
+        const a = toGraph(moving.last.x, moving.last.y);
+        const b = toGraph(p.x, p.y);
+        moving.item.x += b.x - a.x;
+        moving.item.y += b.y - a.y;
+        moving.last = p;
+        moving.moved = true;
+        placeMedia();
+        redraw();
+    }, true);
+    const endMove = e => {
+        if (!moving || (e && e.pointerId !== moving.pointer)) return;
+        if (e) e.stopPropagation();
+        try { container.releasePointerCapture(moving.pointer); } catch (_) { /* released */ }
+        const m = moving;
+        container.classList.remove("moving-item");
+        if (m.moved) {
+            // The same item at its new place (for everyone, in a room).
+            const next = Object.assign({}, m.item, { x: round(m.item.x), y: round(m.item.y) });
+            delete next.by;
+            if (shared) { shared.removeStrokes([m.item.id]); shared.addStroke(next); } else { const i = localStrokes.findIndex(s => s.id === m.item.id); if (i >= 0) localStrokes[i] = next; }
+            tick("drop");
+        }
+        moving = null;
+        placeMedia();
+        redraw();
+    };
+    container.addEventListener("pointerup", endMove, true);
+    container.addEventListener("pointercancel", endMove, true);
 
     // The middle button drags the canvas, whatever the tool.
     let panning = null;
