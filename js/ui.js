@@ -203,9 +203,12 @@ function createUI(graph, sigmaInstance, layoutManager, editorModule) {
         }
     }
 
+    // Another reason to hide a node, besides its type (js/named-graphs.js: its graph is hidden).
+    let visibilityFilter = null;
+
     function updateVisibility() {
         graph.forEachNode((nodeId, attrs) => {
-            graph.setNodeAttribute(nodeId, "hidden", hiddenTypes.has(attrs.nodeType));
+            graph.setNodeAttribute(nodeId, "hidden", hiddenTypes.has(attrs.nodeType) || Boolean(visibilityFilter && visibilityFilter(nodeId, attrs)));
         });
         graph.forEachEdge((edgeId, attrs, source, target) => {
             const sourceHidden = graph.getNodeAttribute(source, "hidden");
@@ -355,6 +358,8 @@ function createUI(graph, sigmaInstance, layoutManager, editorModule) {
 
     // Extra content for the details panel (live collaboration: who made this node).
     let detailsExtension = null;
+    // More of the same, from modules that are always there (js/named-graphs.js: the node's graph).
+    const detailsExtras = [];
 
     function showNodeDetails(nodeId) {
         const attrs = graph.getNodeAttributes(nodeId);
@@ -418,6 +423,7 @@ function createUI(graph, sigmaInstance, layoutManager, editorModule) {
                 addPropertyItem(propsDiv, key, value);
             });
         }
+        detailsExtras.forEach(fn => { try { fn(nodeId, propsDiv, attrs); } catch (err) { console.error(err); } });
         if (detailsExtension) {
             try { detailsExtension(nodeId, propsDiv, attrs); } catch (err) { console.error(err); }
         }
@@ -1178,6 +1184,10 @@ function createUI(graph, sigmaInstance, layoutManager, editorModule) {
         getToolTabs: () => toolTabs.slice(),
         updateToolBadge,
         setDetailsExtension: fn => { detailsExtension = fn; },
+        addDetailsExtension: fn => { detailsExtras.push(fn); },
+        /** fn(nodeId, attrs) → true hides the node, whatever its type. Call refreshVisibility() when its answer changes. */
+        setVisibilityFilter: fn => { visibilityFilter = fn; },
+        refreshVisibility: () => { updateVisibility(); filterListeners.forEach(fn => fn()); },
         refreshNodeDetails: () => { if (selectedNode && selectedSet.size <= 1 && graph.hasNode(selectedNode)) showNodeDetails(selectedNode); },
         openDataTab,
         refreshActiveTool,

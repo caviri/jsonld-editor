@@ -21,6 +21,8 @@
     <link rel="stylesheet" href="css/responsive.css">
     <link rel="stylesheet" href="css/collab.css">
     <link rel="stylesheet" href="css/tour.css">
+    <link rel="stylesheet" href="css/named-graphs.css">
+    <link rel="stylesheet" href="css/settings.css">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/javascript/javascript.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/sparql/sparql.min.js"></script>
@@ -160,6 +162,16 @@
                         </div>
                         <div class="sidebar-section-content">
                             <div id="edge-legend"></div>
+                        </div>
+                    </div>
+
+                    <div class="sidebar-section" id="named-graphs-section" hidden>
+                        <div class="sidebar-section-header">
+                            <h3>Named graphs</h3>
+                            <span class="sidebar-section-toggle">▼</span>
+                        </div>
+                        <div class="sidebar-section-content">
+                            <div id="named-graphs"></div>
                         </div>
                     </div>
 
@@ -495,9 +507,18 @@
     <script src="js/io.js"></script>
     <script src="js/diagram.js"></script>
     <script src="js/canvas.js"></script>
+    <script src="js/canvas-links.js"></script>
+    <script src="js/canvas-minimap.js"></script>
+    <script src="js/canvas-pen.js"></script>
+    <script src="js/canvas-views.js"></script>
+    <script src="js/canvas-media.js"></script>
+    <script src="js/canvas-regions.js"></script>
+    <script src="js/canvas-agent.js"></script>
+    <script src="js/canvas-sharing.js"></script>
     <script src="js/tour.js"></script>
     <script src="js/webmcp.js"></script>
     <script src="js/welcome.js"></script>
+    <script src="js/named-graphs.js"></script>
     <script src="js/collab-boot.js"></script>
     <script src="js/app.js"></script>
     <script src="js/panel-lock.js"></script>

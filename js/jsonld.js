@@ -444,6 +444,12 @@ const JsonLd = (function () {
         const order = [];
         const rawIdIndex = new Map();   // every spelling of an id -> node id
         let blankCounter = 0;
+        let graphCounter = 0;
+        // The named graphs of the document, in order (also the empty ones), and whether
+        // anything is in the default graph. A node's `graphs` lists where it is described:
+        // a graph name, or null for the default graph.
+        const graphNames = [];
+        const noteGraph = name => { if (name && !graphNames.includes(name)) graphNames.push(name); };
         const documentBase = options.documentBase || null;
         let topContext = emptyContext(documentBase);
 
@@ -464,6 +470,7 @@ const JsonLd = (function () {
                     nested: false,
                     invalidId: false,
                     graphName: null,
+                    graphs: [],
                     context: null,
                 };
                 nodes.set(id, node);
@@ -534,18 +541,26 @@ const JsonLd = (function () {
             }
         }
 
-        function processNode(obj, parentCtx, graphName, nested) {
+        function processNode(obj, parentCtx, graphName, nested, root) {
             let ctx = parentCtx;
             if ("@context" in obj) ctx = processContext(parentCtx, obj["@context"], warnings, documentBase);
 
             const hasOnlyGraph = "@graph" in obj && Object.keys(obj).every(k => k === "@graph" || k === "@context" || k === "@id");
             if (hasOnlyGraph) {
                 if (!nested && ctx !== parentCtx && parentCtx === topContext) topContext = ctx;
-                const graphId = obj["@id"] ? expandIri(ctx, obj["@id"], { documentRelative: true }) : graphName;
+                // JSON-LD 1.1: {"@id", "@graph"} is a named graph. Without a name it is the
+                // default graph only as the document's own top-level object; anywhere else
+                // it is a graph named by a blank node (RDF tools read it so).
+                let graphId;
+                if (typeof obj["@id"] === "string") graphId = expandIri(ctx, obj["@id"], { documentRelative: true });
+                else if (root) graphId = graphName;
+                else graphId = `_:graph${graphCounter++}`;
+                noteGraph(graphId);
                 asArray(obj["@graph"]).forEach(item => {
                     if (item && typeof item === "object" && !Array.isArray(item)) processNode(item, ctx, graphId, false);
                 });
-                return null;
+                // As the value of a property, the graph's name is what is linked to.
+                return nested && graphId ? graphId : null;
             }
 
             let id;
@@ -559,6 +574,7 @@ const JsonLd = (function () {
             node.definitions += 1;
             node.context = node.context || ctx;
             if (graphName && !node.graphName) node.graphName = graphName;
+            if (!node.graphs.includes(graphName || null)) node.graphs.push(graphName || null);
             if (nested) node.nested = true;
             if (typeof rawId === "string") {
                 node.rawId = node.rawId || rawId;
@@ -586,8 +602,12 @@ const JsonLd = (function () {
                     return;
                 }
                 if (expandedKey === "@graph" || expandedKey === "@included") {
+                    // A node with properties and a @graph: the properties describe the graph
+                    // (in the graph around it), the @graph is the content of the graph it names.
+                    const inner = expandedKey === "@graph" ? id : graphName;
+                    if (expandedKey === "@graph") noteGraph(id);
                     asArray(value).forEach(item => {
-                        if (item && typeof item === "object" && !Array.isArray(item)) processNode(item, ctx, graphName, false);
+                        if (item && typeof item === "object" && !Array.isArray(item)) processNode(item, ctx, inner, false);
                     });
                     return;
                 }
@@ -598,6 +618,7 @@ const JsonLd = (function () {
                             processValue(ctx, ctx.terms[rk], rv, node, graphName).forEach(v => {
                                 if (v.kind === "iri") {
                                     const src = ensureNode(v.iri);
+                                    if (!src.graphs.includes(graphName || null)) src.graphs.push(graphName || null);
                                     addValue(src, pred, rk, { kind: "iri", iri: id, raw: rawId || null, reverse: true });
                                 }
                             });
@@ -613,7 +634,10 @@ const JsonLd = (function () {
                 const values = processValue(ctx, def, value, node, graphName);
                 if (def && def.reverse) {
                     values.forEach(v => {
-                        if (v.kind === "iri") addValue(ensureNode(v.iri), predicate, key, { kind: "iri", iri: id, raw: rawId || null, reverse: true });
+                        if (v.kind !== "iri") return;
+                        const src = ensureNode(v.iri);
+                        if (!src.graphs.includes(graphName || null)) src.graphs.push(graphName || null);
+                        addValue(src, predicate, key, { kind: "iri", iri: id, raw: rawId || null, reverse: true });
                     });
                     return;
                 }
@@ -636,15 +660,16 @@ const JsonLd = (function () {
 
         // Top level: object (maybe with @graph), or array of node objects.
         const roots = Array.isArray(doc) ? doc : [doc];
+        const single = !Array.isArray(doc);
         roots.forEach(root => {
             if (!root || typeof root !== "object" || Array.isArray(root)) return;
             if ("@context" in root) {
                 topContext = processContext(topContext, root["@context"], warnings, documentBase);
                 const rest = Object.assign({}, root);
                 delete rest["@context"];
-                processNode(rest, topContext, null, false);
+                processNode(rest, topContext, null, false, single);
             } else {
-                processNode(root, topContext, null, false);
+                processNode(root, topContext, null, false, single);
             }
         });
 
@@ -672,7 +697,7 @@ const JsonLd = (function () {
             if (node) node.rawForms.add(raw);
         });
 
-        return { context: topContext, nodes, order, warnings, rawIdIndex };
+        return { context: topContext, nodes, order, warnings, rawIdIndex, graphs: graphNames };
     }
 
     // ── Editing helpers (operate on the raw parsed document) ──

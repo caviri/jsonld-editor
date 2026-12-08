@@ -113,11 +113,35 @@ const Rete = (function () {
 
     function invalidate() { cache = { text: null, bytes: null, graph: null }; }
 
+    // In the engine a plain pattern reads the default graph only: what is in a named
+    // graph is reached with GRAPH. "Everything" is therefore the union of both.
+    const EVERYWHERE = "{ ?s ?p ?o } UNION { GRAPH ?g { ?s ?p ?o } }";
+
+    /** Every triple of the dataset, named graphs merged in (for formats without graphs). */
     async function allTriples(bytes, limit) {
         const r = await ensure();
-        const q = `CONSTRUCT { ?s ?p ?o } WHERE { ?s ?p ?o }${limit ? ` LIMIT ${limit}` : ""}`;
+        const q = `CONSTRUCT { ?s ?p ?o } WHERE { ${EVERYWHERE} }${limit ? ` LIMIT ${limit}` : ""}`;
         const env = JSON.parse(r.wasm.query(bytes, q, "json"));
-        return env.triples || [];
+        // The same triple can be in several graphs: once is enough here.
+        const seen = new Set();
+        return (env.triples || []).filter(t => { const k = t.join(" "); if (seen.has(k)) return false; seen.add(k); return true; });
+    }
+
+    /**
+     * Every quad of the dataset as [s, p, o, g] term tokens; g is null in the default graph.
+     * The default graph comes first, then each named graph.
+     */
+    async function allQuads(bytes, limit) {
+        const r = await ensure();
+        const q = `SELECT ?g ?s ?p ?o WHERE { ${EVERYWHERE} }${limit ? ` LIMIT ${limit}` : ""}`;
+        const env = JSON.parse(r.wasm.query(bytes, q, "json"));
+        return (env.rows || []).map(row => [row.s, row.p, row.o, row.g || null]);
+    }
+
+    /** The quads of the JSON-LD document (see allQuads). */
+    async function documentQuads(text) {
+        const { bytes } = await graphForJsonld(text);
+        return allQuads(bytes);
     }
 
     /** Run a SPARQL query on .rete bytes; returns the engine's answer ({ kind, rows | triples … }). */
@@ -329,13 +353,20 @@ const Rete = (function () {
 
     // ── Triples → compact JSON-LD ─────────────
 
-    function triplesToJsonld(triples, preferredPrefixes = {}) {
-        const map = buildPrefixMap(triples, preferredPrefixes);
-        const curie = (iri) => {
-            const c = compactWith(map, iri);
-            if (c && c.local && !c.local.includes("//") && !/[\s"<>]/.test(c.local)) return `${c.prefix}:${c.local}`;
-            return iri;
-        };
+    function curieWith(map, iri) {
+        const c = compactWith(map, iri);
+        if (c && c.local && !c.local.includes("//") && !/[\s"<>]/.test(c.local)) return `${c.prefix}:${c.local}`;
+        return iri;
+    }
+
+    /**
+     * opts.prefixMap: use exactly these prefixes (quadsToJsonld gives every graph the same).
+     * opts.keepIds: blank nodes that keep their own entry and @id (they are used in another graph too).
+     */
+    function triplesToJsonld(triples, preferredPrefixes = {}, opts = {}) {
+        const map = opts.prefixMap || buildPrefixMap(triples, preferredPrefixes);
+        const keepIds = opts.keepIds || new Set();
+        const curie = (iri) => curieWith(map, iri);
         const usedPrefixes = new Set();
         const note = (s) => { const i = s.indexOf(":"); if (i > 0 && !s.startsWith("_:") && map[s.slice(0, i)]) usedPrefixes.add(s.slice(0, i)); return s; };
 
@@ -361,7 +392,7 @@ const Rete = (function () {
             const nodes = new Set();
             let cur = head;
             while (cur !== NIL) {
-                if (!cur.startsWith("_:") || nodes.has(cur) || (objectRefs.get(cur) || 0) !== 1) return null;
+                if (!cur.startsWith("_:") || nodes.has(cur) || (objectRefs.get(cur) || 0) !== 1 || keepIds.has(cur)) return null;
                 const props = subjects.get(cur) || [];
                 const first = props.filter(([p]) => p === FIRST);
                 const rest = props.filter(([p]) => p === REST);
@@ -380,7 +411,7 @@ const Rete = (function () {
             c.nodes.forEach(n => consumed.add(n));
         });
 
-        const embeddable = new Set([...objectRefs.entries()].filter(([b, n]) => n === 1 && subjects.has(b) && !consumed.has(b)).map(([b]) => b));
+        const embeddable = new Set([...objectRefs.entries()].filter(([b, n]) => n === 1 && subjects.has(b) && !consumed.has(b) && !keepIds.has(b)).map(([b]) => b));
 
         const valueOf = (tok, building) => {
             if (listItems.has(tok)) return { "@list": listItems.get(tok).map(item => valueOf(item, building)) };
@@ -436,6 +467,60 @@ const Rete = (function () {
         return { "@context": context, "@graph": graph };
     }
 
+    /**
+     * Quads ([s, p, o, g]; g null or absent = default graph) → compact JSON-LD that keeps the
+     * named graphs: the default graph's nodes, then one {"@id": graph, "@graph": [...]} per
+     * named graph (joined with the node that describes the graph, when there is one).
+     * Without named graphs the result is the same as triplesToJsonld.
+     */
+    function quadsToJsonld(quads, preferredPrefixes = {}) {
+        const byGraph = new Map([[null, []]]);
+        quads.forEach(q => {
+            const g = q[3] || null;
+            if (!byGraph.has(g)) byGraph.set(g, []);
+            byGraph.get(g).push([q[0], q[1], q[2]]);
+        });
+        if (byGraph.size === 1) return triplesToJsonld(byGraph.get(null), preferredPrefixes);
+
+        const map = buildPrefixMap(quads.map(q => [q[0], q[1], q[2]]), preferredPrefixes);
+        // A blank node used in more than one graph must keep its label everywhere.
+        const seenIn = new Map();
+        const keepIds = new Set();
+        const see = (tok, g) => {
+            if (typeof tok !== "string" || !tok.startsWith("_:")) return;
+            if (!seenIn.has(tok)) seenIn.set(tok, g);
+            else if (seenIn.get(tok) !== g) keepIds.add(tok);
+        };
+        byGraph.forEach((triples, g) => {
+            if (g) see(g, null);
+            triples.forEach(([s, , o]) => { see(s, g); see(o, g); });
+        });
+
+        const used = new Set();
+        const part = triples => {
+            const doc = triplesToJsonld(triples, {}, { prefixMap: map, keepIds });
+            Object.keys(doc["@context"]).forEach(p => used.add(p));
+            return doc["@graph"];
+        };
+        const graph = part(byGraph.get(null));
+        byGraph.forEach((triples, g) => {
+            if (!g) return;
+            let id = g;
+            if (!g.startsWith("_:")) {
+                id = curieWith(map, parseTerm(g).value);
+                const i = id.indexOf(":");
+                if (id !== parseTerm(g).value && i > 0) used.add(id.slice(0, i));
+            }
+            const content = part(triples);
+            const about = graph.find(n => n["@id"] === id && !("@graph" in n));
+            if (about) about["@graph"] = content;
+            else graph.push({ "@id": id, "@graph": content });
+        });
+        const context = {};
+        Object.entries(map).forEach(([p, ns]) => { if (used.has(p)) context[p] = ns; });
+        return { "@context": context, "@graph": graph };
+    }
+
     // ── High-level operations ─────────────────
 
     function formatFromName(name) {
@@ -451,7 +536,8 @@ const Rete = (function () {
     }
 
     /**
-     * Import RDF (text or .rete bytes) and return { doc, triples, total, truncated, card }.
+     * Import RDF (text or .rete bytes) and return { doc, triples, total, truncated, card, namedGraphs }.
+     * Named graphs (TriG, N-Quads, .rete) are kept: `namedGraphs` is how many the document has.
      * `preferredPrefixes` seeds the generated @context.
      */
     async function importRdf(input, format, preferredPrefixes = {}) {
@@ -465,10 +551,11 @@ const Rete = (function () {
         const info = graph.info();
         const total = info.quads;
         const limit = RETE_CONFIG.maxImportTriples;
-        const triples = await allTriples(bytes, total > limit ? limit : 0);
+        const quads = await allQuads(bytes, total > limit ? limit : 0);
         let card = null;
         try { card = graph.card(); } catch (_) { card = null; }
-        return { doc: triplesToJsonld(triples, preferredPrefixes), triples: triples.length, total, truncated: total > limit, card, namedGraphs: info.namedGraphs };
+        const namedGraphs = new Set(quads.map(q => q[3]).filter(Boolean)).size;
+        return { doc: quadsToJsonld(quads, preferredPrefixes), triples: quads.length, total, truncated: total > limit, card, namedGraphs, sourceNamedGraphs: info.namedGraphs || 0 };
     }
 
     /** Export the JSON-LD document. kind: "rete" | "ttl" | "nt" | "nq". */
@@ -492,7 +579,7 @@ const Rete = (function () {
         const { graph } = await graphForJsonld(text);
         const info = graph.info();
         const subjects = new Set();
-        graph.query("SELECT DISTINCT ?s WHERE { ?s ?p ?o }").forEach(row => { if (row.s) subjects.add(row.s.value); });
+        graph.query(`SELECT DISTINCT ?s WHERE { ${EVERYWHERE} }`).forEach(row => { if (row.s) subjects.add(row.s.value); });
         return { quads: info.quads, terms: info.terms, subjects, schema: graph.schema() };
     }
 
@@ -519,7 +606,14 @@ const Rete = (function () {
      * Returns { conforms, results: [...], targets: Map(nodeId -> shapes[]) }.
      */
     async function shacl(text, shapesTurtle) {
-        const { graph } = await graphForJsonld(text);
+        const built = await graphForJsonld(text);
+        let graph = built.graph;
+        // The engine validates the default graph only. A document with named graphs is
+        // validated as one graph (all its graphs together), like the graph view draws it.
+        if (graph.info().namedGraphs) {
+            if (!built.merged) built.merged = await openBytes(await buildBytes(triplesToNTriples(await allTriples(built.bytes)), "nt"));
+            graph = built.merged;
+        }
         const report = graph.shacl(shapesTurtle, { format: "json" });
         const parsed = typeof report === "string" ? JSON.parse(report) : report;
         // Which nodes were targeted? Ask the shapes graph for its targets.
@@ -657,5 +751,8 @@ SELECT ?t ?type ?label ?comment ?domain ?range ?super WHERE {
         parseTerm,
         triplesToTurtle,
         triplesToJsonld,
+        quadsToJsonld,
+        allQuads,
+        documentQuads,
     };
 })();

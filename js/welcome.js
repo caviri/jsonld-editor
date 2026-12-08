@@ -336,56 +336,110 @@ function createWelcome(app, deps) {
         return sec;
     }
 
-    /** The switches of the editor in one place (each is kept in this browser). */
+    /** The switches of the editor in one place, under a few headings (each is kept in this browser). */
     function settingsSection() {
-        const sec = el("section", "welcome-section");
+        const sec = el("section", "welcome-section settings");
         sec.appendChild(el("h3", "", "Settings"));
+        const filter = el("input", "wb-input settings-filter");
+        filter.type = "search";
+        filter.id = "settings-filter";
+        filter.placeholder = "Find a setting…";
+        filter.autocomplete = "off";
+        filter.spellcheck = false;
+        filter.setAttribute("aria-label", "Find a setting");
+        sec.appendChild(filter);
         const list = el("div", "welcome-settings");
-        const row = (title, hint, checked, onChange, disabled) => {
+        const rows = [];                // { label, cb, read, group, words }
+        let group = null;               // the group the next rows go to
+
+        /** A heading; the rows added after it belong to it. A group that gets no row is not shown. */
+        const heading = title => {
+            const box = el("div", "settings-group");
+            box.setAttribute("role", "group");
+            box.setAttribute("aria-label", title);
+            box.appendChild(el("h4", "settings-group-title", title));
+            group = { box, title, used: false };
+        };
+        // Other switches may follow the one that changed (curved and square links exclude each
+        // other; a button may refuse): every row shows what is true now.
+        const refresh = () => rows.forEach(r => { if (r.read) { try { r.cb.checked = Boolean(r.read()); } catch (_) { /* keep it */ } } });
+        /** read: how to find the switch's state again after something changed. */
+        const row = (title, hint, checked, onChange, disabled, read) => {
             const l = el("label", `welcome-setting${disabled ? " disabled" : ""}`);
             const cb = el("input");
             cb.type = "checkbox";
             cb.checked = Boolean(checked);
             cb.disabled = Boolean(disabled);
-            cb.addEventListener("change", () => onChange(cb.checked));
+            cb.addEventListener("change", () => { onChange(cb.checked); refresh(); setTimeout(refresh, 200); });
             const t = el("span", "welcome-setting-text");
             t.appendChild(el("strong", "", title));
             if (hint) t.appendChild(el("span", "", hint));
             l.append(cb, t);
-            list.appendChild(l);
+            if (!group.used) { group.used = true; list.appendChild(group.box); }
+            group.box.appendChild(l);
+            rows.push({ label: l, cb, read, group, words: `${title} ${hint || ""} ${group.title}`.toLowerCase() });
         };
         // A switch that is a (now hidden) button of the page: read its state, press it.
         const buttonRow = (title, hint, id) => {
             const b = document.getElementById(id);
-            if (b) row(title, hint, b.classList.contains("active"), () => b.click());
+            if (b) row(title, hint, b.classList.contains("active"), () => b.click(), false, () => b.classList.contains("active"));
         };
         const canvas = app.getCanvas && app.getCanvas();
         const c = canvas ? canvas.settings() : {};
-        row("Show this page when the editor opens", "🏠 next to the title brings it back at any time", wantsStart(), on => { try { localStorage.setItem(START_KEY, on ? "1" : "0"); } catch (_) { /* ignore */ } });
-        if (window.themeManager) row("Dark theme", "", window.themeManager.get() === "dark", on => { window.themeManager.set(on ? "dark" : "light"); window.themeManager.updateToggleButton(); });
+        // A switch kept by the canvas (canvas.settings() / setSetting()).
+        const canvasRow = (title, hint, key) => row(title, hint, c[key], on => canvas.setSetting(key, on), false, () => canvas.settings()[key]);
+
         if (canvas) {
-            buttonRow("Tooltips on the graph", "A card with the type and values when the mouse is over a node or a link", "toggle-tooltip");
-            buttonRow("Tables follow the selection", "Clicking a node opens its row in Data & tools", "toggle-sync");
+            heading("Graph");
+            canvasRow("Grid behind the graph", "Thin reference lines that move and zoom with the nodes", "grid");
+            canvasRow("Minimap", "The whole graph in the bottom-left corner, with a frame for what is on screen; click or drag in it to move", "minimap");
+            if ("areas" in c) canvasRow("Class areas", "A soft area behind each class and one band for the links between two classes (also in the layout menu ⊞)", "areas");
+            canvasRow("Fewer labels when zoomed out", "As the graph gets small the type badges go first (the class areas name the classes), then the link labels, then the labels of the small nodes", "detail");
+            canvasRow("Curved links", "Draw the links as arcs instead of straight lines; switches square links off (also in the layout menu ⊞)", "curved");
+            canvasRow("Square links", "Draw the network's links with right angles, like the box diagram; switches curved links off (also in the layout menu ⊞)", "square");
             buttonRow("Show rdf:type links", "Draw a link from each instance to its class", "toggle-type-links");
-            buttonRow("Wrap long lines in the editor", "A long line continues below without becoming a new line", "jsonld-wrap-btn");
-            row("Fewer labels when zoomed out", "As the graph gets small the type badges go first (the class areas name the classes), then the link labels, then the labels of the small nodes", c.detail, on => canvas.setSetting("detail", on));
-            row("Curved links", "Draw the links as arcs instead of straight lines (also in the layout menu ⊞)", c.curved, on => canvas.setSetting("curved", on));
-            row("JSON-LD 1.2 annotations (draft)", "Off (default): standard JSON-LD 1.1, where a tag on a link is an rdf:Statement node. On: tags are written on the link itself as @annotation, the JSON-LD-star syntax proposed for 1.2, which 1.1 tools do not read. Both are always understood when a document is opened", c.annotations, on => canvas.setSetting("annotations", on));
-            row("Minimap", "The whole graph in the bottom-left corner, with a frame for what is on screen; click or drag in it to move", c.minimap, on => canvas.setSetting("minimap", on));
-            row("Square links", "Draw the network's links with right angles, like the box diagram (also in the layout menu ⊞)", c.square, on => canvas.setSetting("square", on));
-            row("Name tags on drawings", "In a shared session, who drew or wrote each thing on the canvas", c.tags, on => canvas.setSetting("tags", on));
-            row("Grid behind the graph", "Thin reference lines that move and zoom with the nodes", c.grid, on => canvas.setSetting("grid", on));
-            row("Pulse on selection", "A ring grows and comes back around a node when someone selects it", c.pulse, on => canvas.setSetting("pulse", on));
-            row("Click sound on drag and drop", "A click when you pick a node up and put it down with the move tool ✋. Switching it on plays both clicks", c.sound, on => canvas.setSetting("sound", on));
+            buttonRow("Tooltips on the graph", "A card with the type and values when the mouse is over a node or a link", "toggle-tooltip");
+
+            heading("Canvas and collaboration");
+            canvasRow("Pulse on selection", "A ring grows and comes back around a node when someone selects it", "pulse");
+            canvasRow("Name tags on drawings", "In a shared session, who drew or wrote each thing on the canvas", "tags");
+            canvasRow("Click sound on drag and drop", "A click when you pick a node up and put it down with the move tool ✋. Switching it on plays both clicks", "sound");
             row("Vibration on drag and drop", c.canVibrate ? "A short tick on phones and tablets with a vibration motor. A laptop trackpad's motor cannot be reached from a web page: use the click sound there" : "Not available in this browser. A laptop trackpad's motor cannot be reached from a web page: use the click sound", c.vibrate && c.canVibrate, on => canvas.setSetting("vibrate", on), !c.canVibrate);
+
+            heading("Editor");
+            buttonRow("Wrap long lines in the editor", "A long line continues below without becoming a new line", "jsonld-wrap-btn");
+            buttonRow("Tables follow the selection", "Clicking a node opens its row in Data & tools", "toggle-sync");
+            canvasRow("JSON-LD 1.2 annotations (draft)", "Off (default): standard JSON-LD 1.1, where a tag on a link is an rdf:Statement node. On: tags are written on the link itself as @annotation, the JSON-LD-star syntax proposed for 1.2, which 1.1 tools do not read. Both are always understood when a document is opened", "annotations");
         }
         const agents = window.jsonldEditor && window.jsonldEditor.agents;
         if (agents && agents.setSetting) {
             const s = agents.getStatus().settings;
-            row("Follow the agent", "Show what an AI agent's calls do as they happen (a second or two slower)", s.follow, on => agents.setSetting("follow", on));
-            row("Quick agent", "With Follow the agent on: nothing opens and nothing is typed, calls run at full speed and only the graph shows what changed", s.quick, on => agents.setSetting("quick", on));
-            row("Let agents edit the document", "Off: agents can only read, search, query and validate", s.allowEdits, on => agents.setSetting("allowEdits", on));
+            const agentRow = (title, hint, key) => row(title, hint, s[key], on => agents.setSetting(key, on), false, () => agents.getStatus().settings[key]);
+            heading("Agents");
+            agentRow("Follow the agent", "Show what an AI agent's calls do as they happen (a second or two slower)", "follow");
+            agentRow("Quick agent", "With Follow the agent on: nothing opens and nothing is typed, calls run at full speed and only the graph shows what changed", "quick");
+            agentRow("Let agents edit the document", "Off: agents can only read, search, query and validate", "allowEdits");
         }
+        heading("General");
+        row("Show this page when the editor opens", "The welcome page; 🏠 next to the title brings it back at any time", wantsStart(), on => { try { localStorage.setItem(START_KEY, on ? "1" : "0"); } catch (_) { /* ignore */ } }, false, wantsStart);
+        if (window.themeManager) row("Dark theme", "", window.themeManager.get() === "dark", on => { window.themeManager.set(on ? "dark" : "light"); window.themeManager.updateToggleButton(); }, false, () => window.themeManager.get() === "dark");
+
+        // The box at the top: only the switches whose name, explanation or heading has every word typed.
+        const none = el("p", "welcome-empty settings-none", "No setting matches.");
+        none.hidden = true;
+        filter.addEventListener("input", () => {
+            const words = filter.value.toLowerCase().split(/\s+/).filter(Boolean);
+            const shown = new Set();
+            rows.forEach(r => {
+                const ok = words.every(w => r.words.includes(w));
+                r.label.hidden = !ok;
+                if (ok) shown.add(r.group);
+            });
+            rows.forEach(r => { r.group.box.hidden = !shown.has(r.group); });
+            none.hidden = shown.size > 0;
+            list.scrollTop = 0;
+        });
+        list.appendChild(none);
         sec.appendChild(list);
         return sec;
     }
@@ -395,7 +449,14 @@ function createWelcome(app, deps) {
     function closeSettings() {
         if (settingsOverlay) { settingsOverlay.remove(); settingsOverlay = null; document.removeEventListener("keydown", onSettingsKey, true); }
     }
-    function onSettingsKey(e) { if (e.key === "Escape" && settingsOverlay) { e.stopPropagation(); closeSettings(); } }
+    function onSettingsKey(e) {
+        if (e.key !== "Escape" || !settingsOverlay) return;
+        e.stopPropagation();
+        // In the filter box Esc empties it first; the dialog closes on the next one.
+        const filter = settingsOverlay.querySelector(".settings-filter");
+        if (filter && filter.value && e.target === filter) { e.preventDefault(); filter.value = ""; filter.dispatchEvent(new Event("input")); return; }
+        closeSettings();
+    }
     function openSettings() {
         closeSettings();
         settingsOverlay = el("div", "modal-overlay settings-overlay");
@@ -412,10 +473,12 @@ function createWelcome(app, deps) {
         settingsOverlay.addEventListener("click", e => { if (e.target === settingsOverlay) closeSettings(); });
         document.addEventListener("keydown", onSettingsKey, true);
         document.body.appendChild(settingsOverlay);
+        // With a keyboard at hand, typing finds a setting at once (on a touch screen this would only raise the keyboard).
+        if (window.matchMedia && window.matchMedia("(hover: hover) and (pointer: fine)").matches) { const f = box.querySelector(".settings-filter"); if (f) f.focus({ preventScroll: true }); }
     }
     const controls = document.getElementById("controls");
     if (controls) {
-        const gear = button("⚙️", "control-btn", openSettings, "Settings: grid, sounds, tooltips, table sync, type links, theme…");
+        const gear = button("⚙️", "control-btn", openSettings, "Settings: the graph, the canvas, the editor, agents, theme…");
         gear.id = "settings-btn";
         controls.insertBefore(gear, document.getElementById("info-btn"));
     }

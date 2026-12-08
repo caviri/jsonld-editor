@@ -9,7 +9,10 @@
    next to it. A step can ask for panels to be open (sidebar, source editor,
    workbench, Data & tools): they are opened for that step and everything is
    put back as it was when the tour ends. A step whose element is missing or
-   not on screen is skipped.
+   not on screen is skipped. Some steps show the real thing while they are up:
+   the welcome page, the layout menu, the right-click menu, the Agents tab.
+   The panel lock (js/panel-lock.js) is lifted for the time of the tour, or the
+   panels could not be opened for their steps.
 
    The tour is started from the help modal (ℹ → Take the tour) and offered
    once to a first-time visitor (a small card in a corner of the graph; never
@@ -42,31 +45,53 @@ function createTour(app) {
     // targets: groups of selectors, tried in order; the frame goes around every
     // visible element of the first group that has one. phone: false leaves the
     // step out below 760 px. place: the sides to try first for the card.
+    // when: a step that only makes sense if this is true (asked at the start and
+    // again when the step comes). enter / leave: show the real thing (a menu, a
+    // tab, the welcome page) for the time of the step, and put it away after.
 
     let menuTimer = null;
     let openedCanvasMenu = false;
+    let openedWelcome = false;
+    let tabBefore = null;
+
+    const dataPanel = () => $("data-panel");
+    const agentsTab = () => { const p = dataPanel(); return p ? p.querySelector('.data-tab[data-type="__agents__"]') : null; };
 
     const STEPS = [
         {
             id: "welcome",
             title: "Welcome to JSON-LD Explorer",
-            text: () => "This is an editor for linked data: things, and the links between them, kept in one JSON-LD file. You can look at the data as a graph, change it, check it and save it, all in your browser."
-                + ($("welcome-home-btn") ? " 🏠 brings back the welcome page, with examples and your own graphs." : ""),
-            targets: [["#sidebar-header-top"]],
-            needs: ["sidebar"],
+            text: "This is an editor for linked data: things, and the links between them, kept in one JSON-LD file. A visit starts on this page: examples to open, the graphs you worked on (kept in this browser, with a small picture of each), a way to join other people, and every tool one click away. 🏠 next to the title brings the page back.",
+            phoneText: "This is an editor for linked data: things, and the links between them, kept in one JSON-LD file. A visit starts on this page: examples, the graphs you worked on, and every tool one tap away. 🏠 next to the title brings it back.",
+            targets: [[".modal.welcome"], ["#graph-container"]],
+            // Show the real page (the tour closed it when it started).
+            enter() {
+                const w = app && app.welcome;
+                if (!w || !w.open || (w.isOpen && w.isOpen())) return;
+                w.open();
+                openedWelcome = true;
+                // The page takes the focus when it opens: the tour's card keeps it.
+                setTimeout(() => { if (running && openedWelcome && card) card.focus({ preventScroll: true }); }, 80);
+            },
+            leave() {
+                const w = app && app.welcome;
+                if (openedWelcome && w && w.close) w.close();
+                openedWelcome = false;
+            },
         },
         {
             id: "files",
             title: "Start, open and save",
-            text: "New starts from a template or the sample. Open reads a file from your computer or from a web address. Export saves your work as JSON-LD, Turtle and other formats.",
+            text: "New starts from a template or the sample. Open reads a file from your computer or from a web address: JSON-LD, Turtle and other RDF, or a .rete graph, of which you can bring just a part. Export saves your work as JSON-LD, Turtle, a Mermaid diagram and more. Your work is also kept in this browser as you go.",
+            phoneText: "New starts from a template or the sample. Open reads a file or a web address. Export saves your work as JSON-LD, Turtle and other formats. Your work is also kept in this browser as you go.",
             targets: [["#file-bar .file-menu-wrap"]],
             needs: ["sidebar"],
         },
         {
             id: "graph",
             title: "The graph",
-            text: "Each circle is one thing in your document and each arrow is a link between two things. Click a circle to select it. Drag the background to move around, and scroll to zoom.",
-            phoneText: "Each circle is one thing in your document and each arrow is a link between two things. Tap a circle to select it: a small bar shows its name, and Details opens its properties.",
+            text: "Each circle is one thing in your document and each line is a link between two things. Things of the same class sit together in a coloured area, with one band for all the links between two classes. Click a circle to select it. Drag the background to move around and scroll to zoom; the small map in the corner shows where you are.",
+            phoneText: "Each circle is one thing in your document and each line is a link between two things. Things of the same class sit together in a coloured area. Tap a circle to select it: a small bar shows its name, and Details opens its properties.",
             targets: [["#graph-container"]],
         },
         {
@@ -86,22 +111,17 @@ function createTour(app) {
         {
             id: "layouts",
             title: "Arrange the nodes",
-            text: "⊞ arranges the nodes another way: in a circle, in rings by type, in a grid, or as a hive plot with one line per class. Pick one and the graph rearranges itself.",
+            text: "⊞ arranges the nodes. Areas by class gives every class its own area; Layers puts what a node points to above it; the others make a circle, rings, a hive plot or a grid. Under them: the class areas on or off, and curved or square links instead of straight ones. Saved views keeps an arrangement under a name (every node's place, the link style, the zoom): click the name to come back to it.",
+            phoneText: "⊞ arranges the nodes: Areas by class, Layers, a circle, a grid… Under them: curved or square links. Saved views keeps an arrangement under a name: tap the name to come back to it.",
             targets: [["#layout-toggle", "#layout-menu"]],
+            place: ["left", "bottom", "top"],
             enter() { const m = $("layout-menu"); if (m) m.classList.add("visible"); },
             leave() { const m = $("layout-menu"); if (m) m.classList.remove("visible"); },
         },
         {
-            id: "tools",
-            title: "Move nodes and draw",
-            text: "✋ lets you drag nodes to where you want them. ✏️ lets you draw on the graph, to circle something or sketch an idea. Drawings are notes on the picture: they do not change your data.",
-            targets: [["#toggle-drag", "#toggle-draw"]],
-            phone: false,
-        },
-        {
             id: "menu",
             title: "Right-click the graph",
-            text: "A right-click on the graph opens a menu like this one. Add a class, an instance or a property right where the mouse is, switch what the mouse does, or pick a pen colour.",
+            text: "A right-click on the graph opens this menu where the mouse is. Add a class, an instance or a property. Write text on the canvas, draw with the pen (✏️ in the buttons does it too, and ✋ moves nodes), or put a picture or a video there. Right-click a link to tag it with a short label. Texts, drawings and pictures are notes on the picture: they are not part of your data.",
             targets: [[".canvas-menu"], ["#graph-container"]],
             place: ["right", "left"],
             phone: false,
@@ -115,7 +135,7 @@ function createTour(app) {
                     if (!r) return;
                     sc.dispatchEvent(new MouseEvent("contextmenu", {
                         bubbles: true, cancelable: true, view: window, button: 2,
-                        clientX: r.left + Math.min(r.width * 0.2, 160), clientY: r.top + Math.min(r.height * 0.15, 110),
+                        clientX: r.left + Math.min(r.width * 0.2, 160), clientY: r.top + Math.min(r.height * 0.12, 90),
                     }));
                     openedCanvasMenu = Boolean(document.querySelector(".canvas-menu"));
                 }, changed ? 520 : 60);
@@ -133,15 +153,15 @@ function createTour(app) {
         {
             id: "editor",
             title: "The text behind the graph",
-            text: "This is your document as text. Type here and the graph follows; change something anywhere else and the text follows. Ctrl+Z takes back any change.",
-            phoneText: "This is your document as text. Type here and the graph follows; change something anywhere else and the text follows.",
+            text: "This is your document as text. Type here and the graph follows; change something anywhere else and the text follows. Ctrl+Space suggests terms, Wrap keeps long lines in view, and Ctrl+Z takes back any change.",
+            phoneText: "This is your document as text, as JSON-LD or Turtle. Type here and the graph follows; change something anywhere else and the text follows. SPARQL and SHACL open here too, to ask questions of the data and to check it against rules.",
             targets: [["#jsonld-editor-panel"]],
             needs: ["editor"],
         },
         {
             id: "sections",
             title: "JSON-LD, Turtle, SPARQL, SHACL",
-            text: "JSON-LD and Turtle are two ways of writing the same data: switch whenever you like. SPARQL lets you ask questions of your data. SHACL checks the data against rules you write.",
+            text: "JSON-LD and Turtle are two ways of writing the same data: switch whenever you like. SPARQL opens a place to ask questions of your data; an answer that is itself a graph (CONSTRUCT) can be shown in the graph. SHACL opens a place to write rules and check the data against them: the nodes that break a rule are ringed on the graph.",
             targets: [["#jsonld-editor-header .fmt-switch"]],
             needs: ["editor"],
             place: ["bottom", "right"],
@@ -157,16 +177,41 @@ function createTour(app) {
         {
             id: "data",
             title: "Data & tools",
-            text: () => "Classes lists the kinds of things in your document. Problems points out mistakes and offers fixes. SPARQL and SHACL ask questions and check rules. 🤖 Agents lets an AI assistant in your browser use the editor for you."
+            text: () => "Classes lists the kinds of things in your document with their colours: click one for its nodes as a table. Problems points out mistakes and offers fixes. SPARQL and SHACL are here as well. A result that names nodes can be shown on the graph, and ⧉ moves this panel to a window of its own."
+                + (isCollab() ? " 👥 Team shows who is here and who changed what." : ""),
+            phoneText: () => "Classes lists the kinds of things in your document: tap one for its nodes as a table. Problems points out mistakes and offers fixes. SPARQL and SHACL ask questions and check rules."
                 + (isCollab() ? " 👥 Team shows who is here and who changed what." : ""),
             targets: [["#data-panel"]],
             needs: ["data"],
             place: ["top"],
         },
         {
+            id: "agents",
+            title: "AI agents",
+            text: "🤖 Agents lets an AI assistant in your browser use the editor for you: this tab shows whether one can reach it, lets you allow edits or only reading, and lists every call it makes. While an agent works you see it on the graph like a person in a room: a violet cursor named 🤖 Agent, a ring on each node it added or changed, and a chip that counts what it did.",
+            targets: [["#data-panel"]],
+            needs: ["data"],
+            place: ["top"],
+            phone: false,
+            when: () => Boolean(agentsTab() && app && app.ui && app.ui.openDataTab),
+            // Show the tab itself, and go back to the one that was open.
+            enter() {
+                const panel = dataPanel();
+                const active = panel && panel.querySelector(".data-tab.active");
+                tabBefore = active && active.dataset.type !== "__agents__" ? active.dataset.type : null;
+                app.ui.openDataTab("__agents__");
+                const tab = agentsTab();
+                if (tab && tab.scrollIntoView) tab.scrollIntoView({ block: "nearest", inline: "nearest" });
+            },
+            leave() {
+                if (tabBefore && dataPanel() && !collapsed("data-panel")) app.ui.openDataTab(tabBefore);
+                tabBefore = null;
+            },
+        },
+        {
             id: "together",
             title: "Edit together",
-            text: "To work on the same graph with other people, click 👥 Together and paste the address of a collaboration server. You then get rooms, links to invite others, and you can cast your view so everyone sees what you see.",
+            text: "To work on the same graph with other people, click 👥 Together and paste the address of a collaboration server. You then get rooms (a room is a shared graph), links to invite others, everyone's mouse and drawings on the same canvas, and you can cast your view so everyone sees what you see.",
             targets: [["#collab-connect-btn"]],
             needs: ["sidebar"],
         },
@@ -178,11 +223,19 @@ function createTour(app) {
             needs: ["sidebar"],
         },
         {
+            id: "lock",
+            title: "Keep the graph in view",
+            text: "The tabs on the edges open and close the side panels. 🔓 under them is a lock: while it is on, a closed panel stays closed until you open it yourself, so the graph stays in full view while an agent, or anything else, works on it.",
+            targets: [["#jsonld-editor-toggle", ".panel-lock.on-right"], ["#workbench-toggle", ".panel-lock.on-left"]],
+            phone: false,
+            when: () => Boolean(window.PanelLock),
+        },
+        {
             id: "end",
-            title: "That is the tour",
-            text: "ℹ opens the help: a list of what the editor can do, and a button to take this tour again. Try things out: Ctrl+Z in the text takes back a change.",
-            phoneText: "ℹ opens the help: a list of what the editor can do, and a button to take this tour again.",
-            targets: [["#info-btn"]],
+            title: "Settings and help",
+            text: "⚙ Settings has the switches, under a few headings: the grid, the minimap and the links of the graph, sounds, the editor, what agents may do, the dark theme. ℹ opens the help, with a button to take this tour again. Try things out: Ctrl+Z in the text takes back a change.",
+            phoneText: "⚙ Settings has the switches: the grid, the minimap, the links, the dark theme… ℹ opens the help, with a button to take this tour again.",
+            targets: [["#settings-btn", "#info-btn"]],
         },
     ];
 
@@ -208,6 +261,8 @@ function createTour(app) {
     let nextBtn = null;
     let skipBtn = null;
     let offerEl = null;
+    let relock = false;         // the panel lock was on: put it back at the end
+    let lockTimer = null;
 
     function el(tag, className, text) {
         const e = document.createElement(tag);
@@ -262,6 +317,7 @@ function createTour(app) {
 
     /** Could this step ever show here? (Panels may still be closed: only what is not in the page, or hidden for good.) */
     function exists(step) {
+        if (step.when && !step.when()) return false;
         return step.targets.some(group => group.some(sel => [...document.querySelectorAll(sel)].some(e => !e.closest("[hidden]"))));
     }
 
@@ -341,6 +397,32 @@ function createTour(app) {
         });
     }
 
+    // ── The panel lock ───────────────────────
+    // While it is on, a panel that anything but the person opens is closed again:
+    // the tour could not show the editor or the workbench. It is lifted for the
+    // tour and put back a moment after (once the panels are as they were).
+
+    const LOCK_KEY = "jsonld-editor:panels-locked";
+
+    function liftLock() {
+        const lock = window.PanelLock;
+        if (lockTimer) { clearTimeout(lockTimer); lockTimer = null; }   // still owed from a tour that just ended
+        else relock = Boolean(lock && lock.isLocked());
+        if (!relock) return;
+        lock.set(false);
+        // A page closed in the middle of the tour comes back locked.
+        try { localStorage.setItem(LOCK_KEY, "1"); } catch (_) { /* storage blocked */ }
+    }
+
+    function restoreLock() {
+        if (!relock) return;
+        lockTimer = setTimeout(() => {
+            lockTimer = null;
+            relock = false;
+            if (window.PanelLock) window.PanelLock.set(true);
+        }, 400);
+    }
+
     // ── Steps ────────────────────────────────
 
     function leaveEntered() {
@@ -367,8 +449,9 @@ function createTour(app) {
         leaveEntered();
         while (i >= 0 && i < active.length) {
             const step = active[i];
-            const changed = ensurePanels(step.needs || []);
-            const ok = await waitVisible(step, changed ? 1000 : 200, token);
+            const wanted = !step.when || step.when();
+            const changed = wanted && ensurePanels(step.needs || []);
+            const ok = wanted && await waitVisible(step, changed ? 1000 : 200, token);
             if (token !== seq || !running) return;
             if (ok) { render(step, changed); return; }
             // Not on screen here (hidden in a shared session, another layout…): leave it out.
@@ -514,6 +597,7 @@ function createTour(app) {
         remember();
         build();
         opener = document.activeElement;
+        liftLock();
         initial = {};
         Object.keys(PANELS).forEach(name => { initial[name] = PANELS[name].isOpen(); });
         currentStep = null;
@@ -546,6 +630,7 @@ function createTour(app) {
         spot.remove();
         card.remove();
         restorePanels();
+        restoreLock();
         currentStep = null;
         initial = null;
         if (opener && opener.isConnected && typeof opener.focus === "function") {

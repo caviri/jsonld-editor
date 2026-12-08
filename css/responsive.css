@@ -255,10 +255,6 @@
         font-size: 15px;
     }
 
-    #layout-menu {
-        right: 40px;
-    }
-
     #stats {
         bottom: 8px;
         right: 8px;
@@ -454,5 +450,121 @@
 
     .doc-bar-actions .sidebar-header-action {
         padding: 5px 8px;
+    }
+}
+
+/* ── The layout menu fits the graph ───────────
+   It hangs from the top of the column of buttons (not from its own button,
+   which sits low in the column) and is never taller than the graph: with its
+   switches and a long list of saved views it scrolls instead of running off
+   the bottom of a laptop screen or a phone. */
+
+#layout-toggle-wrapper {
+    position: static;
+}
+
+#layout-menu {
+    top: 0;
+    right: calc(100% + 8px);
+    width: max-content;
+    max-height: calc(100% + 8px);
+    max-width: min(320px, calc(100vw - 120px));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
+#layout-menu > * {
+    flex-shrink: 0;
+}
+
+/* ── The agent's chip in the box diagram ──────
+   The diagram's toolbar has the top-left corner: the chip goes above the minimap. */
+
+#diagram-container:not(.hidden) ~ #agent-chip {
+    top: auto;
+    bottom: 184px;
+}
+
+/* ── Newer pieces on phones ───────────────────
+   The minimap, the panel locks, the agent's chip, the layout menu. */
+
+@media (max-width: 760px) {
+    /* The buttons stand clear of the workbench's tab and its lock on the right edge. */
+    #controls {
+        right: 28px;
+    }
+
+    #diagram-toolbar {
+        max-width: calc(100% - 100px);
+    }
+
+    /* The buttons of the CONSTRUCT and picture dialogs go to a second row before their words break. */
+    #source-overlay .wb-actions,
+    #media-overlay .wb-actions {
+        flex-wrap: wrap;
+    }
+
+    #source-overlay .wb-actions .wb-btn,
+    #media-overlay .wb-actions .wb-btn {
+        white-space: nowrap;
+    }
+
+    #layout-menu {
+        right: calc(100% + 6px);
+        max-height: calc(100% + 54px);
+        max-width: calc(100vw - 130px);
+    }
+
+    #saved-views {
+        min-width: 0;
+    }
+
+    /* The bar of the selected node and the offer of the tour take the place of the minimap. */
+    #graph-container:has(#mobile-selection.visible) #graph-minimap,
+    #graph-container:has(#mobile-selection.visible) #diagram-minimap,
+    #graph-container:has(.tour-offer) #graph-minimap,
+    #graph-container:has(.tour-offer) #diagram-minimap {
+        display: none;
+    }
+
+    #mobile-selection.visible {
+        right: 112px;
+    }
+
+    #diagram-container:not(.hidden) ~ #agent-chip {
+        bottom: 138px;
+    }
+
+    #agent-chip {
+        max-width: calc(100% - 120px);
+    }
+
+    .agent-chip-text {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    /* The locks: a little taller for a finger; with a drawer open, the lock of the
+       editor stays on screen under the editor's tab, and the workbench's (whose tab
+       is hidden) goes with it. Over the open Data & tools sheet they would cover
+       its buttons: they come back when it closes. */
+    .panel-lock {
+        width: 22px;
+        height: 28px;
+        font-size: 11px;
+    }
+
+    #jsonld-editor-wrapper:not(.collapsed) .panel-lock.on-right {
+        left: auto;
+        right: 0;
+        border-left: 1px solid var(--border-default);
+        border-right: none;
+        border-radius: 6px 0 0 6px;
+    }
+
+    #workbench-wrapper:not(.collapsed) .panel-lock,
+    #main-content:has(#data-panel:not(.collapsed)) .panel-lock {
+        display: none;
     }
 }

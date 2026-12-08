@@ -335,6 +335,7 @@
         if (diagram && diagram.isActive()) diagram.render({ keepView: opts.keepPositions, keepPositions: opts.keepPositions });
         highlightShacl();
         if (welcome) welcome.updateBanner();
+        if (namedGraphs) namedGraphs.update();
         if (canvas) canvas.afterRender({ remote: Boolean(opts.remote) });
         if (collab) collab.afterRender();
     }
@@ -1178,6 +1179,7 @@
     let canvas = null;
     let welcome = null;
     let diagram = null;
+    let namedGraphs = null;
     const app = {
         vocab,
         ui,
@@ -1269,6 +1271,17 @@
     app.io = io;
     ui.onSelectionChange((id, ids) => diagram.onSelection(id, ids));
     ui.onFiltersChange(() => { if (diagram.isActive()) diagram.render({ keepView: true }); });
+
+    // Named graphs: the sidebar section, the node's graph in its details (js/named-graphs.js).
+    namedGraphs = createNamedGraphs(app, { ui, graph });
+    /** [{ id, label, nodes, visible }]: the default graph (id null) and each named graph; [] without named graphs. */
+    app.namedGraphs = () => namedGraphs.list();
+    /** Show or hide the nodes of a graph (id null or "default": the default graph). False: no such graph. */
+    app.setNamedGraphVisible = (id, visible) => namedGraphs.setVisible(id, visible !== false);
+    /** The ids of the nodes described in a graph. */
+    app.namedGraphNodes = id => namedGraphs.nodesOf(id);
+    /** The graphs a node is described in (IRIs; null is the default graph). */
+    app.nodeGraphs = id => namedGraphs.graphsOf(id);
 
     // The welcome page and the statistics banner (js/welcome.js).
     welcome = createWelcome(app, { io, state, notify });

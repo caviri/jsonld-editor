@@ -159,7 +159,7 @@ function createIO(app) {
         app.loadText(text, `${base}.jsonld`, { origin: "import" });
         let msg = `Imported ${result.triples} triples from ${name}`;
         if (result.truncated) msg += ` (first ${result.triples} of ${result.total}; the file is larger than the editor's ${RETE_CONFIG.maxImportTriples}-triple import limit)`;
-        if (result.namedGraphs) msg += `. Named graphs were merged into one graph`;
+        if (result.namedGraphs) msg += `, in ${result.namedGraphs} named graph${result.namedGraphs === 1 ? "" : "s"} (kept: see Named graphs in the sidebar)`;
         if (result.card && result.card.title) msg += `. Dataset Card: “${result.card.title}”`;
         app.notify(msg + ".", result.truncated ? "warning" : "success");
     }
@@ -183,6 +183,9 @@ function createIO(app) {
 
     let source = null;                 // { bytes, name, total, classes: [[iri, count]] }
     const ALL = "CONSTRUCT { ?s ?p ?o }\nWHERE { ?s ?p ?o }";
+    // "Everything" (as written above, with or without a LIMIT) brings the whole graph and keeps
+    // its named graphs. Any other CONSTRUCT returns triples: they go to the default graph.
+    const EVERYTHING = /^\s*CONSTRUCT\s*\{\s*\?s\s+\?p\s+\?o\s*\.?\s*\}\s*WHERE\s*\{\s*\?s\s+\?p\s+\?o\s*\.?\s*\}\s*(?:LIMIT\s+(\d+))?\s*$/i;
     const sourceInput = document.createElement("input");
     sourceInput.type = "file";
     sourceInput.accept = ".rete,.ttl,.nt,.nq,.trig,.jsonld,.json";
@@ -209,7 +212,7 @@ function createIO(app) {
             const env = await Rete.queryBytes(bytes, "SELECT ?c (COUNT(?s) AS ?n) WHERE { ?s a ?c } GROUP BY ?c ORDER BY DESC(?n) LIMIT 14");
             classes = (env.rows || []).map(r => [Rete.parseTerm(r.c).value, Number(Rete.parseTerm(r.n).value) || 0]).filter(c => c[0]);
         } catch (_) { classes = []; }
-        source = { bytes, name, total: info.quads, classes };
+        source = { bytes, name, total: info.quads, classes, namedGraphs: info.namedGraphs || 0 };
         return source;
     }
 
@@ -229,6 +232,7 @@ function createIO(app) {
         const box = mk("form", "modal source-modal");
         box.appendChild(mk("h2", "", mode === "open" ? `Open ${source.name}` : "Add from a graph"));
         box.appendChild(mk("p", "modal-subtitle", `${source.name}: ${source.total.toLocaleString()} triples. Bring all of it, or only what a CONSTRUCT query returns. The graph stays at hand: Open ▾ → Add from a graph brings more later.`));
+        if (source.namedGraphs) box.appendChild(mk("p", "modal-subtitle", `It has ${source.namedGraphs} named graph${source.namedGraphs === 1 ? "" : "s"}. “Everything” keeps them. Another query reads the default graph unless it says GRAPH ?g { … }, and what it returns goes to the document's default graph.`));
         const query = mk("textarea", "wb-input source-query");
         query.spellcheck = false;
         query.rows = 7;
@@ -249,29 +253,38 @@ function createIO(app) {
             status.className = "source-status";
             status.textContent = "Running the query…";
             try {
-                const env = await Rete.queryBytes(source.bytes, query.value);
-                if (env.kind !== "construct") throw new Error("write a CONSTRUCT query: it returns the triples to bring");
-                let triples = env.triples || [];
-                if (!triples.length) { status.textContent = "The query returned no triples."; return; }
                 const limit = RETE_CONFIG.maxImportTriples;
+                // Triples as [s, p, o], or quads [s, p, o, graph] when the whole graph is asked for.
+                let triples;
+                const whole = source.namedGraphs ? EVERYTHING.exec(query.value) : null;
+                if (whole) {
+                    triples = await Rete.allQuads(source.bytes, Math.min(Number(whole[1]) || limit + 1, limit + 1));
+                } else {
+                    const env = await Rete.queryBytes(source.bytes, query.value);
+                    if (env.kind !== "construct") throw new Error("write a CONSTRUCT query: it returns the triples to bring");
+                    triples = env.triples || [];
+                }
+                if (!triples.length) { status.textContent = "The query returned no triples."; return; }
                 const cut = triples.length > limit;
                 if (cut) triples = triples.slice(0, limit);
+                const kept = new Set(triples.map(t => t[3]).filter(Boolean)).size;
+                const inGraphs = kept ? ` in ${kept} named graph${kept === 1 ? "" : "s"}` : "";
                 const base = source.name.replace(/\.(rete|ttl|nt|nq|trig|turtle|jsonld|json)$/i, "");
                 if (how === "open") {
-                    app.loadText(JSON.stringify(Rete.triplesToJsonld(triples, {}), null, 2) + "\n", `${base}.jsonld`, { origin: "import" });
-                    app.notify(`Opened ${triples.length} of ${source.total} triples from ${source.name}${cut ? ` (the editor's limit is ${limit})` : ""}. Open ▾ → Add from a graph brings more.`, cut ? "warning" : "success");
+                    app.loadText(JSON.stringify(Rete.quadsToJsonld(triples, {}), null, 2) + "\n", `${base}.jsonld`, { origin: "import" });
+                    app.notify(`Opened ${triples.length} of ${source.total} triples${inGraphs} from ${source.name}${cut ? ` (the editor's limit is ${limit})` : ""}. Open ▾ → Add from a graph brings more.`, cut ? "warning" : "success");
                 } else {
-                    // What the document already says, plus what is new.
-                    const mine = await Rete.sparql(app.getTextForEngine(), ALL);
+                    // What the document already says (in each of its graphs), plus what is new.
+                    const mine = await Rete.documentQuads(app.getTextForEngine());
                     const seen = new Set();
                     const all = [];
-                    const key = t => (Array.isArray(t) ? t.join(" ") : JSON.stringify(t));
-                    (mine.env.triples || []).forEach(t => { const k = key(t); if (!seen.has(k)) { seen.add(k); all.push(t); } });
+                    const key = t => (Array.isArray(t) ? [t[0], t[1], t[2], t[3] || ""].join(" ") : JSON.stringify(t));
+                    mine.forEach(t => { const k = key(t); if (!seen.has(k)) { seen.add(k); all.push(t); } });
                     const before = all.length;
                     triples.forEach(t => { const k = key(t); if (!seen.has(k)) { seen.add(k); all.push(t); } });
                     const added = all.length - before;
                     if (!added) { status.textContent = `Nothing new: the document already has these ${triples.length} triples.`; return; }
-                    if (!app.replaceText(JSON.stringify(Rete.triplesToJsonld(all, app.getPrefixes()), null, 2) + "\n", `Added ${added} triples from ${source.name}`)) throw new Error("the result could not be applied");
+                    if (!app.replaceText(JSON.stringify(Rete.quadsToJsonld(all, app.getPrefixes()), null, 2) + "\n", `Added ${added} triples from ${source.name}`)) throw new Error("the result could not be applied");
                     app.notify(`Added ${added} new triple${added === 1 ? "" : "s"} from ${source.name}${triples.length - added ? ` (${triples.length - added} were already here)` : ""}. Ctrl+Z returns.`, "success");
                 }
                 overlay.remove();

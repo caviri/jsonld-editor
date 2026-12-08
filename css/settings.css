@@ -1,0 +1,90 @@
+/* ==============================================
+   JSON-LD Explorer — the Settings dialog (js/welcome.js, settingsSection)
+   ==============================================
+
+   The title and the filter box stay in place, the groups of switches scroll
+   under them, and Done stays at the bottom. */
+
+.settings-modal {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.settings-modal .settings {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+}
+
+.settings-filter {
+    box-sizing: border-box;
+    width: 100%;
+    margin: 6px 0 10px;
+    flex-shrink: 0;
+}
+
+.settings .welcome-settings {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-right: 4px;
+}
+
+.settings-modal > .welcome-note {
+    flex-shrink: 0;
+    margin: 10px 0 0;
+}
+
+.settings-modal > .wb-actions {
+    flex-shrink: 0;
+}
+
+.settings-group {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.settings-group + .settings-group {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border-default);
+}
+
+.settings-group-title {
+    margin: 0 0 2px;
+    padding: 0 8px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--accent-text, var(--text-heading));
+}
+
+/* What the filter box leaves out. */
+.settings-group[hidden],
+.welcome-setting[hidden],
+.settings-none[hidden] {
+    display: none;
+}
+
+.settings-none {
+    padding: 8px;
+}
+
+@media (max-width: 760px) {
+    /* A finger needs more than a mouse. */
+    .settings .welcome-setting {
+        padding: 8px;
+        font-size: 13px;
+    }
+
+    .settings .welcome-setting input {
+        width: 18px;
+        height: 18px;
+        flex-shrink: 0;
+    }
+}

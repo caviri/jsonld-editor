@@ -211,7 +211,7 @@
     /* Clear of the controls on the right and the counts at the bottom. */
     .tour-offer {
         left: 8px;
-        right: 92px;
+        right: 112px;
         bottom: 44px;
         max-width: none;
     }
