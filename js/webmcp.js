@@ -619,7 +619,7 @@ function createAgentTools(app) {
                         "property values on one node": "set_property / remove_property / add_type",
                         "a label on a link itself": "tag_link { from, property, to, tag } (or tag inside a quick_add link)",
                         "take things out": "quick_remove { nodes } (many at once), delete_node (one)",
-                        "how the user sees it": "arrange_graph { view, layout, square_links }, add_canvas_note { near, text }, draw_region { label, nodes } (a shaded, named group; the nodes are gathered into it), arrange_in_polygon { nodes, polygon } (spread a group evenly inside a shape you place)",
+                        "how the user sees it": "arrange_graph { view, layout, square_links }, add_canvas_note { near, text }, draw_region { label, nodes } (a shaded, named group; the nodes are gathered into it), arrange_in_polygon { nodes, polygon } (spread a group evenly inside a shape you place), draw_on_canvas { shapes } (circle nodes, arrows, underline, free lines), add_canvas_media { url, near } (a picture, GIF or video), remove_canvas_item { item }, saved_views { action, name } (keep an arrangement and come back to it)",
                         "questions about the data": "run_sparql (SELECT / ASK / CONSTRUCT)",
                         "rules the data must follow": "generate_shacl_shapes, validate_shacl, add_shapes_to_document",
                         "where things are on screen, notes and drawings": "get_canvas_layout",
@@ -1040,8 +1040,8 @@ function createAgentTools(app) {
                 const texts = [];
                 const drawings = [];
                 items.forEach(s => {
-                    if (s.t === "region") return;
-                    if (s.t === "text") { texts.push(Object.assign({ text: s.text, by: s.by || null, colour: s.c || null, nearestNode: nearest(s.x, s.y) }, at(s.x, s.y))); return; }
+                    if (s.t === "region" || s.t === "media") return;
+                    if (s.t === "text") { texts.push(Object.assign({ id: s.id, text: s.text, by: s.by || null, colour: s.c || null, nearestNode: nearest(s.x, s.y) }, at(s.x, s.y))); return; }
                     const pts = [];
                     for (let i = 0; i + 1 < (s.pts || []).length; i += 2) pts.push([s.pts[i], s.pts[i + 1]]);
                     if (!pts.length) return;
@@ -1051,6 +1051,7 @@ function createAgentTools(app) {
                     // The nodes the stroke goes around (inside its box): what was circled or underlined.
                     const inside = nodes.filter(n => n.x >= bx0 && n.x <= bx1 && n.y >= by0 && n.y <= by1).slice(0, 20).map(n => compactNode(n.id));
                     drawings.push({
+                        id: s.id,
                         by: s.by || null,
                         colour: s.c || null,
                         box: Object.assign(at(bx0, by0), { width: r(bx1 - bx0), height: r(by1 - by0) }),
@@ -1069,6 +1070,7 @@ function createAgentTools(app) {
                     nodes: nodes.slice(0, Math.max(1, Math.min(limit, 5000))).map(n => Object.assign({ id: compactNode(n.id), label: n.label, type: n.type }, at(n.x, n.y))),
                     texts,
                     drawings,
+                    media: items.filter(s => s.t === "media").map(s => Object.assign({ id: s.id, kind: s.kind, caption: s.cap || "", by: s.by || null, source: /^data:/.test(s.src) ? "(uploaded file)" : s.src }, at(s.x, s.y))),
                     regions: (canvas.regions ? canvas.regions() : []).map(g => ({ id: g.id, label: g.label, by: g.by, nodes: g.nodes.map(compactNode) })),
                 });
             },
@@ -1796,6 +1798,108 @@ function createAgentTools(app) {
                 return ok({ placed, nodes: ids.map(compactNode), notOnGraph, outline: drawn });
             },
             summarize: (input, r) => `moved ${r.placed || 0} nodes into a shape`,
+        },
+        {
+            name: "saved_views",
+            title: "Saved views of the graph",
+            description: "A view is a named way of arranging the nodes: every node's place, the graph view (instances or schema), the link style and the zoom. action \"list\" returns the views saved for this document; \"save\" keeps the arrangement on screen now under name (same name: replaced); \"apply\" arranges the graph as that view; \"delete\" forgets it. Views live in the user's browser, per document, and are not part of the document. Typical use: arrange (arrange_graph, draw_region, arrange_in_polygon), then save, so the user can come back to it.",
+            inputSchema: {
+                type: "object",
+                properties: { action: STR("What to do", { enum: ["list", "save", "apply", "delete"] }), name: STR("The view's name (for save, apply, delete)") },
+                required: ["action"],
+            },
+            annotations: { readOnlyHint: true },
+            run: ({ action, name }) => {
+                const canvas = app.getCanvas && app.getCanvas();
+                if (!canvas || !canvas.views) return fail("Views are not available.");
+                if (action === "list") return ok({ views: canvas.views() });
+                if (!name || !String(name).trim()) return fail("Give the view's name.");
+                if (action === "save") { if (app.isDiagram()) return fail("Views save the network view: it is not on screen."); const v = canvas.saveView(name); return v ? ok({ saved: v.name, nodes: Object.keys(v.pos).length }) : fail("The view could not be saved."); }
+                if (action === "apply") return canvas.applyView(name) ? ok({ applied: name }) : fail(`No view "${name}". Saved: ${canvas.views().map(v => v.name).join(", ") || "none"}.`);
+                if (action === "delete") return canvas.deleteView(String(name)) ? ok({ deleted: name }) : fail(`No view "${name}".`);
+                return fail("action is list, save, apply or delete.");
+            },
+            summarize: (input, r) => (input.action === "list" ? `listed ${(r.views || []).length} saved views` : `${input.action} view ${input.name || ""}`),
+        },
+        {
+            name: "add_canvas_media",
+            title: "Put a picture or video on the canvas",
+            description: "Show an image, a GIF or a video on the canvas next to a node (or in the middle of the screen): a diagram, a photo, a chart, a short clip that explains something. Give an https:// link (or a data: URL of a PNG, JPEG, GIF, WebP, MP4 or WebM up to a few hundred KB). It stays with the graph, everyone in the room sees it, and it is NOT part of the document. The user's browser loads the link, so use only addresses the user gave you or well-known public ones.",
+            inputSchema: {
+                type: "object",
+                properties: {
+                    url: STR("https:// address of the image, GIF or video (or a data: URL)"),
+                    near: STR("The node to put it next to (default: the middle of the screen)"),
+                    width: INT("Width on screen in pixels at the current zoom", 240),
+                    caption: STR("A short caption under it"),
+                },
+                required: ["url"],
+            },
+            annotations: { readOnlyHint: true, openWorldHint: true },
+            run: ({ url, near, width = 240, caption }) => {
+                const canvas = app.getCanvas && app.getCanvas();
+                if (!canvas || app.isDiagram()) return fail("The network view is not on screen.");
+                const box = document.getElementById("graph-container").getBoundingClientRect();
+                let x = box.width / 2 - width / 2; let y = box.height / 2 - 80;
+                if (near) {
+                    const iri = resolveNode(near);
+                    if (!iri || !app.hasNode(iri)) return fail(`"${near}" is not on the graph in this view.`);
+                    const a = app.nodePositions().find(n => n.id === iri);
+                    const p = window.jsonldEditor.sigma.graphToViewport({ x: a.x, y: a.y });
+                    x = p.x + 40; y = p.y - 30;
+                }
+                const r = canvas.addMedia({ src: url, x, y, width, caption });
+                return r.id ? ok({ item: r.id }) : fail(r.why);
+            },
+            summarize: input => `put a picture or video on the canvas${input.near ? ` near ${input.near}` : ""}`,
+        },
+        {
+            name: "draw_on_canvas",
+            title: "Draw on the canvas",
+            description: "Draw with the pen, like a person would: circle some nodes, draw an arrow from one node to another, underline a node, or a free line. shapes is a list of {type: \"circle\", around: [nodes]} | {type: \"arrow\", from, to} | {type: \"underline\", node} | {type: \"path\", points: [[x, y], …]} (points in the coordinates of get_canvas_layout: origin bottom-left, x right, y up). The drawings stay with the graph, everyone in the room sees them, and they are NOT part of the document. remove_canvas_item takes one away.",
+            inputSchema: {
+                type: "object",
+                properties: {
+                    shapes: { type: "array", description: "What to draw", items: { type: "object" } },
+                    colour: STR("Hex colour like #e11d48 (default: violet)"),
+                    width: INT("Line width, 1 to 8", 3),
+                },
+                required: ["shapes"],
+            },
+            annotations: { readOnlyHint: true },
+            run: ({ shapes = [], colour, width = 3 }) => {
+                const canvas = app.getCanvas && app.getCanvas();
+                if (!canvas || app.isDiagram()) return fail("The network view is not on screen.");
+                const col = /^#[0-9a-f]{6}$/i.test(colour || "") ? colour : "#7c3aed";
+                const node = n => { let iri = null; try { iri = resolveNode(n); } catch (_) { iri = null; } return iri && app.hasNode(iri) ? iri : null; };
+                let x0 = Infinity; let y0 = Infinity;
+                app.nodePositions().forEach(n => { if (n.hidden || !Number.isFinite(n.x)) return; x0 = Math.min(x0, n.x); y0 = Math.min(y0, n.y); });
+                canvas.items().forEach(s => { if (s.t === "text" || s.t === "media") { x0 = Math.min(x0, s.x); y0 = Math.min(y0, s.y); } else for (let i = 0; i + 1 < (s.pts || []).length; i += 2) { x0 = Math.min(x0, s.pts[i]); y0 = Math.min(y0, s.pts[i + 1]); } });
+                const drawn = []; const skipped = [];
+                shapes.slice(0, 60).forEach((sh, i) => {
+                    const spec = { type: sh && sh.type, width };
+                    if (spec.type === "circle") spec.around = [].concat(sh.around || []).map(node).filter(Boolean);
+                    else if (spec.type === "arrow") { spec.from = node(sh.from); spec.to = node(sh.to); }
+                    else if (spec.type === "underline") spec.node = node(sh.node);
+                    else if (spec.type === "path") { spec.points = []; (sh.points || []).forEach(p => { if (Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1])) spec.points.push(p[0] + x0, p[1] + y0); }); }
+                    const id = canvas.drawShape(spec, col);
+                    if (id) drawn.push({ item: id, type: spec.type }); else skipped.push(`shape ${i + 1} (${spec.type || "no type"}): nodes not on the graph, or too few points`);
+                });
+                return drawn.length ? ok({ drawn, skipped }) : fail(`Nothing was drawn. ${skipped.join("; ")}`);
+            },
+            summarize: (input, r) => `drew ${(r.drawn || []).length} shape${(r.drawn || []).length === 1 ? "" : "s"} on the canvas`,
+        },
+        {
+            name: "remove_canvas_item",
+            title: "Remove something from the canvas",
+            description: "Take away one drawing, note, picture, video or region from the canvas by its id (from the tool that made it, or from get_canvas_layout). Nothing in the document changes.",
+            inputSchema: { type: "object", properties: { item: STR("The item's id") }, required: ["item"] },
+            annotations: { readOnlyHint: true },
+            run: ({ item }) => {
+                const canvas = app.getCanvas && app.getCanvas();
+                return canvas && canvas.removeItem(String(item)) ? ok({ removed: item }) : fail(`Nothing with the id "${item}" is on the canvas.`);
+            },
+            summarize: input => `removed ${input.item} from the canvas`,
         },
         {
             name: "remove_region",

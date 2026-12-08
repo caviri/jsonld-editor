@@ -378,7 +378,67 @@ const JsonLd = (function () {
      * Build a graph model from a parsed JSON-LD document.
      * Returns { context, nodes: Map, order, warnings, rawIdIndex }.
      */
+    /**
+     * Annotations on statements: { "@id": …, "@annotation": { … } } on a value (JSON-LD-star,
+     * the syntax proposed for JSON-LD 1.2). JSON-LD 1.1 processors do not know it, so the
+     * document is rewritten for them: each annotation becomes an rdf:Statement node that names
+     * the triple (classic RDF reification). Returns the same object when there is nothing to do.
+     */
+    function annotationsToStatements(doc) {
+        if (!doc || typeof doc !== "object") return doc;
+        let text;
+        try { text = JSON.stringify(doc); } catch (_) { return doc; }
+        if (!text.includes('"@annotation"')) return doc;
+        const out = JSON.parse(text);
+        let ctx = emptyContext(null);
+        const top = Array.isArray(out) ? null : out["@context"];
+        if (top !== undefined && top !== null) { try { ctx = processContext(ctx, top, [], null); } catch (_) { /* keep the empty context */ } }
+        const statements = [];
+        let n = 0;
+        const walk = node => {
+            if (Array.isArray(node)) { node.forEach(walk); return; }
+            if (!node || typeof node !== "object") return;
+            const subject = typeof node["@id"] === "string" ? node["@id"] : null;
+            Object.keys(node).forEach(key => {
+                if (key === "@context" || key === "@annotation") return;
+                if (key.startsWith("@")) { if (key === "@graph" || key === "@included") walk(node[key]); return; }
+                const pred = expandIri(ctx, key, { vocab: true });
+                asArray(node[key]).forEach(v => {
+                    if (!v || typeof v !== "object") return;
+                    if (v["@annotation"] !== undefined) {
+                        const anns = asArray(v["@annotation"]);
+                        delete v["@annotation"];
+                        if (subject && pred && isAbsoluteIri(pred)) {
+                            anns.forEach(a => {
+                                if (!a || typeof a !== "object") return;
+                                n += 1;
+                                const st = Object.assign({}, a);
+                                st["@id"] = `_:annotation${n}`;
+                                st["@type"] = [].concat(a["@type"] || [], [RDF + "Statement"]);
+                                st[RDF + "subject"] = { "@id": subject };
+                                st[RDF + "predicate"] = { "@id": pred };
+                                st[RDF + "object"] = v["@id"] !== undefined ? { "@id": v["@id"] } : JSON.parse(JSON.stringify(v));
+                                statements.push(st);
+                            });
+                        }
+                    }
+                    walk(v);
+                });
+            });
+        };
+        walk(out);
+        if (!statements.length) return out;
+        if (Array.isArray(out)) return out.concat(statements);
+        if (Array.isArray(out["@graph"])) { out["@graph"].push(...statements); return out; }
+        const rest = Object.assign({}, out);
+        delete rest["@context"];
+        const wrapped = { "@graph": [rest, ...statements] };
+        if (out["@context"] !== undefined) return Object.assign({ "@context": out["@context"] }, wrapped);
+        return wrapped;
+    }
+
     function buildModel(doc, options = {}) {
+        doc = annotationsToStatements(doc);
         const warnings = [];
         const nodes = new Map();
         const order = [];
@@ -708,6 +768,7 @@ const JsonLd = (function () {
         prefetchRemoteContexts,
         inlineRemoteContexts,
         buildModel,
+        annotationsToStatements,
         ensureGraphArray,
         findRawNodes,
         ensureContextObject,

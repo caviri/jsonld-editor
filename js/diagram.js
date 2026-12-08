@@ -732,7 +732,106 @@ function createDiagram(app, graph) {
 
     function applyView() {
         if (viewport) viewport.setAttribute("transform", `translate(${view.tx},${view.ty}) scale(${view.k})`);
+        decorate();
     }
+
+    // ── The same reference grid and minimap as the network view (the same switches in Settings) ──
+
+    let canvasPrefs = { at: 0, grid: true, minimap: true };
+    function prefsOfCanvas() {
+        if (Date.now() - canvasPrefs.at < 800) return canvasPrefs;
+        let saved = {};
+        try { saved = JSON.parse(localStorage.getItem("jsonld-editor:canvas") || "{}"); } catch (_) { saved = {}; }
+        canvasPrefs = { at: Date.now(), grid: saved.grid !== false, minimap: saved.minimap !== false };
+        return canvasPrefs;
+    }
+
+    const MAP_W = 190; const MAP_H = 124;
+    const map = document.createElement("canvas");
+    map.id = "diagram-minimap";
+    map.className = "graph-minimap";
+    map.width = MAP_W * 2; map.height = MAP_H * 2;
+    map.title = "The whole diagram. Click or drag to move the view";
+    container.appendChild(map);
+    const mctx = map.getContext("2d");
+    let mapFit = null;
+    let decorateQueued = false;
+
+    function decorate() {
+        if (decorateQueued) return;
+        decorateQueued = true;
+        requestAnimationFrame(() => { decorateQueued = false; drawGrid(); drawMinimap(); });
+    }
+
+    function drawGrid() {
+        if (!prefsOfCanvas().grid) { container.style.backgroundImage = ""; return; }
+        let cell = 40 * view.k;
+        while (cell < 14) cell *= 5;
+        while (cell > 90) cell /= 5;
+        const dark = document.documentElement.getAttribute("data-theme") === "dark";
+        const minor = dark ? "rgba(148, 163, 184, 0.09)" : "rgba(100, 116, 139, 0.10)";
+        const major = dark ? "rgba(148, 163, 184, 0.17)" : "rgba(100, 116, 139, 0.19)";
+        const big = cell * 5;
+        container.style.backgroundImage = `linear-gradient(to right, ${major} 1px, transparent 1px), linear-gradient(to bottom, ${major} 1px, transparent 1px), linear-gradient(to right, ${minor} 1px, transparent 1px), linear-gradient(to bottom, ${minor} 1px, transparent 1px)`;
+        container.style.backgroundSize = `${big}px ${big}px, ${big}px ${big}px, ${cell}px ${cell}px, ${cell}px ${cell}px`;
+        const ox = ((view.tx % big) + big) % big; const oy = ((view.ty % big) + big) % big;
+        const mx = ((view.tx % cell) + cell) % cell; const my = ((view.ty % cell) + cell) % cell;
+        container.style.backgroundPosition = `${ox}px ${oy}px, ${ox}px ${oy}px, ${mx}px ${my}px, ${mx}px ${my}px`;
+    }
+
+    function drawMinimap() {
+        const show = active && prefsOfCanvas().minimap && boxes.size > 0;
+        map.hidden = !show;
+        if (!show) return;
+        const b = contentBounds();
+        if (!Number.isFinite(b.minX)) { map.hidden = true; return; }
+        const pad = 8;
+        const k = Math.min((MAP_W - pad * 2) / Math.max(1, b.maxX - b.minX), (MAP_H - pad * 2) / Math.max(1, b.maxY - b.minY));
+        const ox = (MAP_W - (b.maxX - b.minX) * k) / 2 - b.minX * k; const oy = (MAP_H - (b.maxY - b.minY) * k) / 2 - b.minY * k;
+        mapFit = { k, ox, oy };
+        mctx.setTransform(2, 0, 0, 2, 0, 0);
+        mctx.clearRect(0, 0, MAP_W, MAP_H);
+        frames.forEach(f => {
+            mctx.fillStyle = `${/^#[0-9a-f]{6}$/i.test(f.color || "") ? f.color : "#94a3b8"}22`;
+            mctx.strokeStyle = `${/^#[0-9a-f]{6}$/i.test(f.color || "") ? f.color : "#94a3b8"}88`;
+            mctx.lineWidth = 0.6;
+            mctx.fillRect(ox + f.x * k, oy + f.y * k, f.w * k, f.h * k);
+            mctx.strokeRect(ox + f.x * k, oy + f.y * k, f.w * k, f.h * k);
+        });
+        boxes.forEach(box => {
+            mctx.fillStyle = (box.node && box.node.color) || "#94a3b8";
+            mctx.fillRect(ox + box.x * k, oy + box.y * k, Math.max(1.5, box.w * k), Math.max(1.5, box.h * k));
+        });
+        // What is on screen now.
+        const r = container.getBoundingClientRect();
+        const x0 = Math.max(1, ox + (-view.tx / view.k) * k); const y0 = Math.max(1, oy + (-view.ty / view.k) * k);
+        const x1 = Math.min(MAP_W - 1, ox + ((r.width - view.tx) / view.k) * k); const y1 = Math.min(MAP_H - 1, oy + ((r.height - view.ty) / view.k) * k);
+        if (x1 - x0 > 2 && y1 - y0 > 2) {
+            mctx.fillStyle = "rgba(59, 130, 246, 0.1)";
+            mctx.strokeStyle = "rgba(59, 130, 246, 0.9)";
+            mctx.lineWidth = 1.2;
+            mctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+            mctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
+        }
+    }
+
+    let mapDrag = false;
+    const mapGo = e => {
+        if (!mapFit) return;
+        const m = map.getBoundingClientRect();
+        const r = container.getBoundingClientRect();
+        const dx = ((e.clientX - m.left) * (MAP_W / m.width) - mapFit.ox) / mapFit.k;
+        const dy = ((e.clientY - m.top) * (MAP_H / m.height) - mapFit.oy) / mapFit.k;
+        view.tx = r.width / 2 - dx * view.k;
+        view.ty = r.height / 2 - dy * view.k;
+        applyView();
+    };
+    map.addEventListener("pointerdown", e => { if (e.button !== 0) return; e.preventDefault(); e.stopPropagation(); mapDrag = true; map.setPointerCapture(e.pointerId); mapGo(e); });
+    map.addEventListener("pointermove", e => { if (mapDrag) { e.stopPropagation(); mapGo(e); } });
+    const mapEnd = e => { mapDrag = false; e.stopPropagation(); };
+    map.addEventListener("pointerup", mapEnd);
+    map.addEventListener("pointercancel", mapEnd);
+    ["mousedown", "click", "dblclick", "wheel", "contextmenu"].forEach(t => map.addEventListener(t, e => e.stopPropagation()));
 
     function contentBounds() {
         let minX = Infinity; let minY = Infinity; let maxX = -Infinity; let maxY = -Infinity;
@@ -1103,6 +1202,7 @@ function createDiagram(app, graph) {
         if (frame) return;
         frame = requestAnimationFrame(() => {
             frame = null;
+            decorate();
             frames.forEach(f => {
                 const g = frameLayer.querySelector(`.d-frame[data-key="${CSS.escape(f.key)}"]`);
                 if (g && f.dirty) {

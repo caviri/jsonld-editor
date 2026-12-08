@@ -97,7 +97,8 @@ const Rete = (function () {
     /** JSON-LD text as prepared for the engine (known remote contexts inlined). */
     function prepareJsonld(text) {
         const doc = JSON.parse(text);
-        return JSON.stringify(JsonLd.inlineRemoteContexts(doc));
+        // The engine reads JSON-LD 1.1: annotations go to it as rdf:Statement nodes.
+        return JSON.stringify(JsonLd.inlineRemoteContexts(JsonLd.annotationsToStatements(doc)));
     }
 
     /** The current document as an open rete graph (cached per text). */

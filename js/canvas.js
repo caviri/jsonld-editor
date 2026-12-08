@@ -44,7 +44,7 @@ function createCanvasTools(deps) {
     // tags: who drew what (shared session) · square: links with right angles instead of straight lines.
     // areas: a round area behind each class, with the connections between classes drawn as one band.
     // curved: links drawn as arcs. detail: fewer labels as the graph gets small.
-    const settings = Object.assign({ grid: true, pulse: true, vibrate: true, sound: true, tags: true, square: false, curved: false, areas: true, detail: true, minimap: true }, (() => { try { return JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"); } catch (_) { return {}; } })());
+    const settings = Object.assign({ grid: true, pulse: true, vibrate: true, sound: true, tags: true, square: false, curved: false, areas: true, detail: true, minimap: true, annotations: false }, (() => { try { return JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"); } catch (_) { return {}; } })());
     let textInput = null;
 
     let tool = "select";
@@ -649,6 +649,262 @@ function createCanvasTools(deps) {
         });
     }
 
+    // ── Saved views: named ways of arranging the nodes (places, graph view, link style, zoom),
+    //    kept in this browser for each document. ──
+
+    const VIEWS_KEY = "jsonld-editor:saved-views";
+    function allViews() { try { return JSON.parse(localStorage.getItem(VIEWS_KEY) || "{}") || {}; } catch (_) { return {}; } }
+    function savedViews() { const list = allViews()[state.fileName || "document"]; return Array.isArray(list) ? list : []; }
+    function storeViews(list) {
+        const all = allViews();
+        if (list.length) all[state.fileName || "document"] = list; else delete all[state.fileName || "document"];
+        try { localStorage.setItem(VIEWS_KEY, JSON.stringify(all)); return true; } catch (_) { notify("This browser's storage is full: the view was not saved.", "error"); return false; }
+    }
+
+    function saveView(name) {
+        const title = String(name || "").trim().slice(0, 40);
+        if (!title || !visible()) return null;
+        const pos = {};
+        graph.forEachNode((id, a) => { if (Number.isFinite(a.x) && Number.isFinite(a.y)) pos[id] = [round(a.x), round(a.y)]; });
+        const entry = { name: title, view: view(), layout: app.getLayout(), square: settings.square, curved: settings.curved, camera: sigma.getCamera().getState(), pos, savedAt: new Date().toISOString() };
+        const list = savedViews().filter(v => v.name.toLowerCase() !== title.toLowerCase());
+        list.unshift(entry);
+        if (!storeViews(list.slice(0, 30))) return null;
+        renderViews();
+        return entry;
+    }
+
+    function applyView(name) {
+        const entry = savedViews().find(v => v.name.toLowerCase() === String(name || "").trim().toLowerCase());
+        if (!entry) return false;
+        if (entry.view && entry.view !== view() && app.setView) app.setView(entry.view);
+        // After the page has drawn that graph view (its own layout runs first).
+        setTimeout(() => {
+            if (ui.stopLayout) ui.stopLayout();
+            settings.square = Boolean(entry.square);
+            settings.curved = Boolean(entry.curved) && !entry.square;
+            saveSettings();
+            applyEdgeLook();
+            let placed = 0;
+            graph.forEachNode(id => { const p = entry.pos[id]; if (!p) return; graph.setNodeAttribute(id, "x", p[0]); graph.setNodeAttribute(id, "y", p[1]); placed += 1; });
+            if (entry.camera) sigma.getCamera().animate(entry.camera, { duration: 350 });
+            remoteRender = false;
+            publish();
+            sigma.refresh();
+            const missing = graph.order - placed;
+            notify(`View “${entry.name}”${missing > 0 ? `: ${missing} node${missing === 1 ? " is" : "s are"} newer than the view and kept their place` : ""}.`, "info");
+        }, 80);
+        return true;
+    }
+
+    function deleteView(name) {
+        const list = savedViews();
+        const keep = list.filter(v => v.name !== name);
+        if (keep.length === list.length) return false;
+        storeViews(keep);
+        renderViews();
+        return true;
+    }
+
+    let viewsBox = null;
+    function renderViews() {
+        if (!viewsBox) return;
+        viewsBox.innerHTML = "";
+        const title = document.createElement("div");
+        title.className = "layout-menu-title";
+        title.textContent = "Saved views";
+        viewsBox.appendChild(title);
+        savedViews().forEach(v => {
+            const row = document.createElement("div");
+            row.className = "saved-view";
+            const go = document.createElement("button");
+            go.type = "button";
+            go.className = "saved-view-name";
+            go.textContent = v.name;
+            go.title = `Arrange the graph as it was when “${v.name}” was saved`;
+            go.addEventListener("click", e => { e.stopPropagation(); applyView(v.name); });
+            const del = document.createElement("button");
+            del.type = "button";
+            del.className = "saved-view-del";
+            del.textContent = "✕";
+            del.title = "Forget this view";
+            del.addEventListener("click", e => { e.stopPropagation(); deleteView(v.name); });
+            row.append(go, del);
+            viewsBox.appendChild(row);
+        });
+        const form = document.createElement("form");
+        form.className = "saved-view-new";
+        const input = document.createElement("input");
+        input.type = "text";
+        input.className = "wb-input";
+        input.placeholder = "Name this arrangement…";
+        input.maxLength = 40;
+        const add = document.createElement("button");
+        add.type = "submit";
+        add.className = "wb-mini-btn";
+        add.textContent = "Save";
+        form.append(input, add);
+        ["click", "mousedown", "keydown"].forEach(t => form.addEventListener(t, e => e.stopPropagation()));
+        form.addEventListener("submit", e => { e.preventDefault(); if (saveView(input.value)) notify(`Saved the view “${input.value.trim()}”.`, "success"); });
+        viewsBox.appendChild(form);
+    }
+
+    // ── Pictures and video on the canvas: kept with the drawings ({ t: "media" }), in graph
+    //    coordinates, so they stay with the graph and are shared in a room. ──
+
+    const mediaLayer = document.createElement("div");
+    mediaLayer.id = "media-layer";
+    container.insertBefore(mediaLayer, ink);
+    const mediaEls = new Map();
+    const MEDIA_OK = /^(https:\/\/[^\s"'<>]+|data:(image\/(png|jpeg|gif|webp|avif)|video\/(mp4|webm));base64,[A-Za-z0-9+/=]+)$/i;
+    const isVideo = src => /^data:video\//i.test(src) || /\.(mp4|webm|ogv|mov)([?#].*)?$/i.test(src);
+
+    function placeMedia() {
+        const v = view();
+        const show = visible() || app.isPreview();
+        const live = new Set();
+        strokes().forEach(s => {
+            if (s.t !== "media" || s.v !== v || !show || !MEDIA_OK.test(String(s.src || ""))) return;
+            live.add(s.id);
+            let box = mediaEls.get(s.id);
+            if (!box) {
+                box = document.createElement("figure");
+                box.className = "canvas-media";
+                const video = s.kind === "video" || isVideo(s.src);
+                const m = document.createElement(video ? "video" : "img");
+                if (video) { m.controls = true; m.muted = true; m.loop = true; m.playsInline = true; m.preload = "metadata"; } else { m.alt = ""; m.draggable = false; m.referrerPolicy = "no-referrer"; }
+                m.src = s.src;
+                box.appendChild(m);
+                if (s.cap || s.by) { const c = document.createElement("figcaption"); c.textContent = [s.cap, s.by ? `— ${s.by}` : ""].filter(Boolean).join(" "); box.appendChild(c); }
+                mediaLayer.appendChild(box);
+                mediaEls.set(s.id, box);
+            }
+            const a = toView(s.x, s.y);
+            const b = toView(s.x + (s.w || 1), s.y);
+            box.style.left = `${a.x}px`;
+            box.style.top = `${a.y}px`;
+            box.style.width = `${Math.max(24, Math.abs(b.x - a.x))}px`;
+        });
+        mediaEls.forEach((box, id) => { if (!live.has(id)) { box.remove(); mediaEls.delete(id); } });
+    }
+
+    function mediaAt(x, y) {
+        const r = container.getBoundingClientRect();
+        for (const [id, box] of mediaEls) {
+            const b = box.getBoundingClientRect();
+            if (x >= b.left - r.left && x <= b.right - r.left && y >= b.top - r.top && y <= b.bottom - r.top) return strokes().find(s => s.id === id) || null;
+        }
+        return null;
+    }
+
+    /** Put a picture or a video on the canvas at a place of the screen. Returns its id, or null with a reason in `why`. */
+    function addMedia({ src, x, y, width = 240, caption, kind }) {
+        const out = { id: null, why: "" };
+        const url = String(src || "").trim();
+        if (!MEDIA_OK.test(url)) { out.why = "Give an https:// address, or an image (PNG, JPEG, GIF, WebP) or video (MP4, WebM) file."; return out; }
+        if (shared && url.length > 900000) { out.why = "In a shared room a file can be up to about 650 KB: use a link (https://…) for larger ones."; return out; }
+        if (url.length > 6000000) { out.why = "The file is too large (4 MB at most): use a link (https://…)."; return out; }
+        if (strokes().length >= MAX_STROKES) { out.why = "The canvas is full: remove something first."; return out; }
+        const g = toGraph(x, y);
+        const g2 = toGraph(x + Math.max(40, Math.min(1200, width)), y);
+        const s = { id: Math.random().toString(36).slice(2, 10), v: view(), t: "media", kind: kind || (isVideo(url) ? "video" : "image"), src: url, x: round(g.x), y: round(g.y), w: round(Math.abs(g2.x - g.x)), cap: String(caption || "").slice(0, 120) };
+        if (shared) shared.addStroke(s); else localStrokes.push(s);
+        sigma.refresh();
+        out.id = s.id;
+        return out;
+    }
+
+    /** Ask for a link or a file, then put it at this place of the screen. */
+    function askMedia(x, y) {
+        const overlay = document.createElement("div");
+        overlay.className = "modal-overlay";
+        overlay.id = "media-overlay";
+        const box = document.createElement("form");
+        box.className = "modal small";
+        const h = document.createElement("h2"); h.textContent = "Picture or video on the canvas";
+        const p = document.createElement("p"); p.className = "modal-subtitle"; p.textContent = "Paste a link (https://…) to an image, a GIF or a video, or choose a file. It stays with the graph and is shared in a room; it is not part of the document.";
+        const url = document.createElement("input"); url.className = "wb-input"; url.type = "url"; url.placeholder = "https://example.org/picture.png";
+        const cap = document.createElement("input"); cap.className = "wb-input"; cap.type = "text"; cap.placeholder = "Caption (optional)"; cap.maxLength = 120;
+        const file = document.createElement("input"); file.type = "file"; file.accept = "image/png,image/jpeg,image/gif,image/webp,video/mp4,video/webm"; file.hidden = true;
+        const status = document.createElement("p"); status.className = "source-status";
+        const actions = document.createElement("div"); actions.className = "wb-actions";
+        const btn = (label, cls, fn, type) => { const b = document.createElement("button"); b.type = type || "button"; b.className = cls; b.textContent = label; if (fn) b.addEventListener("click", fn); actions.appendChild(b); return b; };
+        const close = () => overlay.remove();
+        const put = src => { const r = addMedia({ src, x, y, caption: cap.value }); if (r.id) close(); else { status.className = "source-status error"; status.textContent = r.why; } };
+        btn("Add", "wb-btn primary", null, "submit");
+        btn("Choose a file…", "wb-btn", () => file.click());
+        btn("Cancel", "wb-btn", close);
+        file.addEventListener("change", () => {
+            const f = file.files[0];
+            if (!f) return;
+            if (f.size > 4 * 1024 * 1024) { status.className = "source-status error"; status.textContent = "The file is too large (4 MB at most): use a link instead."; return; }
+            const reader = new FileReader();
+            reader.onload = () => put(String(reader.result));
+            reader.onerror = () => { status.className = "source-status error"; status.textContent = "The file could not be read."; };
+            reader.readAsDataURL(f);
+        });
+        box.addEventListener("submit", e => { e.preventDefault(); put(url.value); });
+        box.append(h, p, url, cap, file, status, actions);
+        overlay.appendChild(box);
+        overlay.addEventListener("click", e => { if (e.target === overlay) close(); });
+        document.body.appendChild(overlay);
+        setTimeout(() => url.focus(), 40);
+    }
+
+    // ── Shapes an agent (or a script) draws with the pen ──
+
+    /** A line through these points (graph coordinates, flat), kept like a pen stroke. Returns its id. */
+    function addPath(pts, colour, width) {
+        if (!pts || pts.length < 4 || strokes().length >= MAX_STROKES) return null;
+        const s = { id: Math.random().toString(36).slice(2, 10), v: view(), c: colour || penColor, w: Math.max(1, Math.min(8, width || 3)), pts: pts.map(round) };
+        if (shared) shared.addStroke(s); else localStrokes.push(s);
+        redraw();
+        return s.id;
+    }
+
+    /** circle { around: [ids] } · arrow { from, to } · underline { node } · path { points: flat graph coordinates }. */
+    function drawShape(spec, colour) {
+        const px = Math.abs(toGraph(1, 0).x - toGraph(0, 0).x) || 1;         // one screen pixel in graph units
+        const at = id => { const a = graph.getNodeAttributes(id); return { x: a.x, y: a.y, r: nodeRadius(id) * px }; };
+        if (spec.type === "circle") {
+            const ids = (spec.around || []).filter(id => graph.hasNode(id));
+            if (!ids.length) return null;
+            const ps = ids.map(at);
+            const cx = ps.reduce((s, p) => s + p.x, 0) / ps.length; const cy = ps.reduce((s, p) => s + p.y, 0) / ps.length;
+            const rad = Math.max(...ps.map(p => Math.hypot(p.x - cx, p.y - cy) + p.r)) + 16 * px;
+            const pts = [];
+            // A little uneven, like a hand: it reads as a drawing, not as part of the graph.
+            for (let i = 0; i <= 44; i++) { const t = (i / 42) * Math.PI * 2 + 0.3; const k = 1 + 0.035 * Math.sin(t * 3); pts.push(cx + rad * k * Math.cos(t), cy + rad * k * Math.sin(t)); }
+            return addPath(pts, colour, spec.width);
+        }
+        if (spec.type === "arrow") {
+            if (!graph.hasNode(spec.from) || !graph.hasNode(spec.to)) return null;
+            const a = at(spec.from); const b = at(spec.to);
+            const d = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+            const ux = (b.x - a.x) / d; const uy = (b.y - a.y) / d;
+            const s = { x: a.x + ux * (a.r + 8 * px), y: a.y + uy * (a.r + 8 * px) };
+            const e = { x: b.x - ux * (b.r + 8 * px), y: b.y - uy * (b.r + 8 * px) };
+            // Bowed to one side, so it does not hide the link between the two.
+            const bow = Math.min(d * 0.16, 60 * px);
+            const c = { x: (s.x + e.x) / 2 - uy * bow, y: (s.y + e.y) / 2 + ux * bow };
+            const pts = [];
+            for (let i = 0; i <= 16; i++) { const t = i / 16; const u = 1 - t; pts.push(u * u * s.x + 2 * u * t * c.x + t * t * e.x, u * u * s.y + 2 * u * t * c.y + t * t * e.y); }
+            const tx = e.x - c.x; const ty = e.y - c.y; const tl = Math.hypot(tx, ty) || 1;
+            const hx = tx / tl; const hy = ty / tl; const head = 14 * px;
+            pts.push(e.x - hx * head - hy * head * 0.6, e.y - hy * head + hx * head * 0.6, e.x, e.y, e.x - hx * head + hy * head * 0.6, e.y - hy * head - hx * head * 0.6);
+            return addPath(pts, colour, spec.width);
+        }
+        if (spec.type === "underline") {
+            if (!graph.hasNode(spec.node)) return null;
+            const a = at(spec.node);
+            const y = a.y - a.r - 24 * px;                                   // under the label (y grows upwards)
+            const half = 46 * px;
+            return addPath([a.x - half, y, a.x - half / 3, y - 2 * px, a.x + half / 3, y + 2 * px, a.x + half, y], colour, spec.width);
+        }
+        if (spec.type === "path") return addPath(spec.points, colour, spec.width);
+        return null;
+    }
+
     // ── Move a group of nodes into a shape and spread them evenly inside it ──
 
     /**
@@ -947,6 +1203,27 @@ function createCanvasTools(deps) {
         if (!tag || !predicate) return false;
         const RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
         return app.mutate(w => {
+            if (settings.annotations) {
+                // On the link's own value: { "@id": target, "@annotation": { "rdfs:label": tag } }.
+                const ctx = w.context();
+                const same = (s, iri) => typeof s === "string" && JsonLd.expandIri(ctx, s, { documentRelative: true }) === iri;
+                const node = w.graph().find(n => n && typeof n === "object" && same(n["@id"], source));
+                const key = node && Object.keys(node).find(k => !k.startsWith("@") && JsonLd.expandIri(ctx, k, { vocab: true }) === predicate);
+                if (key) {
+                    const list = [].concat(node[key]);
+                    const i = list.findIndex(v => (v && typeof v === "object" ? same(v["@id"], target) : same(v, target)));
+                    if (i >= 0) {
+                        const v = list[i] && typeof list[i] === "object" ? list[i] : { "@id": list[i] };
+                        const ann = {};
+                        ann[w.key("http://www.w3.org/2000/01/rdf-schema#label")] = tag;
+                        v["@annotation"] = v["@annotation"] === undefined ? ann : [].concat(v["@annotation"], [ann]);
+                        list[i] = v;
+                        node[key] = Array.isArray(node[key]) ? list : list[0];
+                        return true;
+                    }
+                }
+                // The link is written in a way this cannot reach (nested, reversed): a statement instead.
+            }
             const n = { "@id": `_:tag-${Math.random().toString(36).slice(2, 9)}`, "@type": w.key(`${RDF}Statement`) };
             n[w.key(`${RDF}subject`)] = { "@id": w.id(source) };
             n[w.key(`${RDF}predicate`)] = { "@id": w.id(predicate) };
@@ -957,13 +1234,28 @@ function createCanvasTools(deps) {
         }, { reason: `Tagged a link: ${tag}` });
     }
 
-    function untagLink(tag) {
+    function untagLink(tag, link) {
         return app.mutate(w => {
             const g = w.graph();
             const i = g.findIndex(n => n && (n["@id"] === tag.raw || n["@id"] === tag.statement));
-            if (i < 0) return false;
-            g.splice(i, 1);
-            return true;
+            if (i >= 0) { g.splice(i, 1); return true; }
+            if (!link) return false;
+            // Written as an annotation on the link's value: take that label out.
+            const ctx = w.context();
+            const same = (s, iri) => typeof s === "string" && JsonLd.expandIri(ctx, s, { documentRelative: true }) === iri;
+            const node = g.find(n => n && typeof n === "object" && same(n["@id"], link.source));
+            if (!node) return false;
+            let done = false;
+            Object.keys(node).forEach(key => {
+                if (done || key.startsWith("@") || JsonLd.expandIri(ctx, key, { vocab: true }) !== link.attrs.edgeType) return;
+                [].concat(node[key]).forEach(v => {
+                    if (done || !v || typeof v !== "object" || v["@annotation"] === undefined || !same(v["@id"], link.target)) return;
+                    const keep = [].concat(v["@annotation"]).filter(a => !(a && Object.keys(a).some(k => [].concat(a[k]).some(x => (x && typeof x === "object" ? x["@value"] : x) === tag.text))) || done || !(done = true));
+                    if (!done) return;
+                    if (keep.length) v["@annotation"] = keep.length === 1 ? keep[0] : keep; else delete v["@annotation"];
+                });
+            });
+            return done;
         }, { reason: `Removed the tag ${tag.text}` });
     }
 
@@ -1332,6 +1624,16 @@ function createCanvasTools(deps) {
         layoutMenu.appendChild(ar);
         layoutMenu.appendChild(cu);
         layoutMenu.appendChild(sq);
+        viewsBox = document.createElement("div");
+        viewsBox.id = "saved-views";
+        layoutMenu.appendChild(viewsBox);
+        renderViews();
+        // Another document has its own views: show them when the menu opens.
+        const layoutToggle = document.getElementById("layout-toggle");
+        if (layoutToggle) layoutToggle.addEventListener("click", renderViews);
+        // Coming back from the box diagram: draw the network's own minimap and layers again.
+        const diagramToggle = document.getElementById("toggle-diagram");
+        if (diagramToggle) diagramToggle.addEventListener("click", () => setTimeout(() => sigma.refresh(), 80));
     }
 
     // The middle button drags the canvas, whatever the tool.
@@ -1424,7 +1726,7 @@ function createCanvasTools(deps) {
         if (link && link.attrs.edgeType && !app.isPreview()) {
             section(`Link: ${String(link.attrs.label || "").slice(0, 40)}`);
             item("🏷️", "Tag this link…", () => askTag(p.x, p.y, link), { hint: "A short label on the link itself (kept in the document as a statement about it)" });
-            (link.attrs.tags || []).slice(0, 6).forEach(t => item("✕", `Remove the tag “${String(t.text).slice(0, 30)}”`, () => untagLink(t)));
+            (link.attrs.tags || []).slice(0, 6).forEach(t => item("✕", `Remove the tag “${String(t.text).slice(0, 30)}”`, () => untagLink(t, link)));
         }
         const under = strokesAt(p.x, p.y)[0];
         if (under) {
@@ -1462,7 +1764,13 @@ function createCanvasTools(deps) {
         menu.appendChild(colors);
 
         const mine = strokes().filter(s => s.v === view()).length;
+        const media = node ? null : mediaAt(p.x, p.y);
+        if (media) {
+            section(media.kind === "video" ? "Video" : "Picture");
+            item("🧽", "Remove it from the canvas", () => removeItem(media.id));
+        }
         section("Canvas");
+        item("🖼️", "Picture or video here…", () => askMedia(p.x, p.y), { hint: "A link or a file: image, GIF or video. It stays with the graph" });
         if (mine) {
             item("🗑", shared ? "Clear drawings and text (for everyone)" : "Clear drawings and text", b => {
                 if (!b.classList.contains("confirm")) { b.classList.add("confirm"); b.querySelector(".canvas-menu-label").textContent = `Really clear ${mine} item${mine === 1 ? "" : "s"}?`; return; }
@@ -1699,7 +2007,7 @@ function createCanvasTools(deps) {
 
     // ── Wiring ──
 
-    sigma.on("afterRender", () => { updateGrid(); drawSquareLinks(); placeCursors(); redraw(); });
+    sigma.on("afterRender", () => { updateGrid(); drawSquareLinks(); placeMedia(); placeCursors(); redraw(); });
     window.addEventListener("theme-changed", updateGrid);
     // Picking a node up and putting it down (move tool).
     sigma.on("downNode", () => { if (ui.isDragMode()) tick("pick"); });
@@ -1720,6 +2028,13 @@ function createCanvasTools(deps) {
         /** The pick-up or drop click ("pick" | "drop"), as the settings allow. */
         tick,
         nodesInside,
+        saveView,
+        applyView,
+        deleteView,
+        views: () => savedViews().map(v => ({ name: v.name, view: v.view, layout: v.layout, nodes: Object.keys(v.pos || {}).length, savedAt: v.savedAt })),
+        addMedia,
+        drawShape,
+        removeItem: id => { const s = strokes().find(x => x.id === id); if (s) removeItem(id); return Boolean(s); },
         arrangeInPolygon,
         addOutline,
         addRegion,

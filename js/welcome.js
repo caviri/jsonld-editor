@@ -370,6 +370,7 @@ function createWelcome(app, deps) {
             buttonRow("Wrap long lines in the editor", "A long line continues below without becoming a new line", "jsonld-wrap-btn");
             row("Fewer labels when zoomed out", "As the graph gets small the type badges go first (the class areas name the classes), then the link labels, then the labels of the small nodes", c.detail, on => canvas.setSetting("detail", on));
             row("Curved links", "Draw the links as arcs instead of straight lines (also in the layout menu ⊞)", c.curved, on => canvas.setSetting("curved", on));
+            row("JSON-LD 1.2 annotations (draft)", "Off (default): standard JSON-LD 1.1, where a tag on a link is an rdf:Statement node. On: tags are written on the link itself as @annotation, the JSON-LD-star syntax proposed for 1.2, which 1.1 tools do not read. Both are always understood when a document is opened", c.annotations, on => canvas.setSetting("annotations", on));
             row("Minimap", "The whole graph in the bottom-left corner, with a frame for what is on screen; click or drag in it to move", c.minimap, on => canvas.setSetting("minimap", on));
             row("Square links", "Draw the network's links with right angles, like the box diagram (also in the layout menu ⊞)", c.square, on => canvas.setSetting("square", on));
             row("Name tags on drawings", "In a shared session, who drew or wrote each thing on the canvas", c.tags, on => canvas.setSetting("tags", on));

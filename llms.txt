@@ -72,7 +72,7 @@ get, whether edits are allowed), the next call to make, and a worked example.
 | Rules the data must follow | `generate_shacl_shapes`, `validate_shacl`, `add_shapes_to_document` |
 | A label on a link itself | `tag_link`, or `"tag"` inside a `quick_add` link (stored as an `rdf:Statement` about the triple) |
 | Take things out | `quick_remove` (many nodes in one call), `delete_node` |
-| How the person sees it | `arrange_graph` (view, layout, square links), `add_canvas_note` (a note next to a node), `draw_region` / `remove_region` (a shaded, named group of nodes), `arrange_in_polygon` (spread nodes evenly inside a shape); none of these is part of the document |
+| How the person sees it | `arrange_graph` (view, layout, square links), `add_canvas_note` (a note next to a node), `draw_region` / `remove_region` (a shaded, named group of nodes), `arrange_in_polygon` (spread nodes evenly inside a shape), `draw_on_canvas` (circle nodes, arrows, underline, free lines), `add_canvas_media` (a picture, GIF or video from an https link), `remove_canvas_item`, `saved_views` (save an arrangement under a name, list, apply, delete); none of these is part of the document |
 | Point the person at something | `show_in_graph` |
 | Where things are on screen; notes and drawings | `get_canvas_layout` (origin bottom-left, x right, y up) |
 | Who else is here and what they selected | `get_people_and_selections` |
