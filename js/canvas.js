@@ -499,6 +499,7 @@ function createCanvasTools(deps) {
         ectx.clearRect(0, 0, r.width, r.height);
         const paleBefore = areaLinksPale;
         drawAreas(r);
+        drawLinkTags(r);
         // The links between areas turn pale (or back) with the next frame.
         if (paleBefore !== areaLinksPale && !settings.square) requestAnimationFrame(() => sigma.refresh());
         if (!settings.square || !visible() && !app.isPreview()) return;
@@ -554,6 +555,127 @@ function createCanvasTools(deps) {
                 ectx.fillText(attrs.label, mx, my);
             }
         });
+    }
+
+    // ── Tags on links: a small label that lies along the link, so it tilts with it ──
+
+    /** The line of a link on screen: straight, or with right angles when square links are on. */
+    function linkPath(sa, ta) {
+        const a = toView(sa.x, sa.y);
+        const b = toView(ta.x, ta.y);
+        if (!settings.square) return [[a.x, a.y], [b.x, b.y]];
+        const dx = b.x - a.x; const dy = b.y - a.y;
+        return Math.abs(dx) >= Math.abs(dy)
+            ? [[a.x, a.y], [a.x + dx / 2, a.y], [a.x + dx / 2, b.y], [b.x, b.y]]
+            : [[a.x, a.y], [a.x, a.y + dy / 2], [b.x, a.y + dy / 2], [b.x, b.y]];
+    }
+
+    function drawLinkTags(r) {
+        if (!(visible() || app.isPreview())) return;
+        const bg = getComputedStyle(document.documentElement).getPropertyValue("--bg-graph").trim() || "#fff";
+        graph.forEachEdge((edge, attrs, source, target, sa, ta) => {
+            if (!attrs.tags || attrs.hidden || sa.hidden || ta.hidden) return;
+            const path = linkPath(sa, ta);
+            // The longest piece carries the tags.
+            let best = 0; let len = -1;
+            for (let i = 0; i + 1 < path.length; i++) { const l = Math.hypot(path[i + 1][0] - path[i][0], path[i + 1][1] - path[i][1]); if (l > len) { len = l; best = i; } }
+            const p = path[best]; const q = path[best + 1];
+            const mx = (p[0] + q[0]) / 2; const my = (p[1] + q[1]) / 2;
+            if (mx < -60 || mx > r.width + 60 || my < -60 || my > r.height + 60) return;
+            let angle = Math.atan2(q[1] - p[1], q[0] - p[0]);
+            if (angle > Math.PI / 2 || angle < -Math.PI / 2) angle += Math.PI;      // never upside down
+            const text = attrs.tags.map(t => t.text).join(" · ");
+            ectx.save();
+            ectx.translate(mx, my);
+            ectx.rotate(angle);
+            ectx.font = "600 10px system-ui, -apple-system, 'Segoe UI', sans-serif";
+            ectx.textAlign = "center";
+            ectx.textBaseline = "middle";
+            let shown = text;
+            const room = Math.max(40, len - 30);
+            while (shown.length > 4 && ectx.measureText(shown).width + 12 > room) shown = `${shown.slice(0, -2).trimEnd()}…`.replace(/……$/, "…");
+            const w = ectx.measureText(shown).width + 12;
+            const h = 15;
+            const off = 12;                               // beside the line: the property's own label sits on it
+            ectx.fillStyle = bg;
+            ectx.strokeStyle = attrs.originalColor || attrs.color || "#64748b";
+            ectx.lineWidth = 1;
+            ectx.beginPath();
+            if (ectx.roundRect) ectx.roundRect(-w / 2, off - h / 2, w, h, 7); else ectx.rect(-w / 2, off - h / 2, w, h);
+            ectx.fill();
+            ectx.stroke();
+            ectx.fillStyle = attrs.originalColor || attrs.color || "#64748b";
+            ectx.fillText(shown, 0, off + 0.5);
+            ectx.restore();
+        });
+    }
+
+    /** The link under a point of the screen (within a few pixels), or null. */
+    function linkAt(x, y) {
+        let found = null; let bestD = 64;
+        graph.forEachEdge((edge, attrs, source, target, sa, ta) => {
+            if (attrs.hidden || sa.hidden || ta.hidden || source === target) return;
+            const path = linkPath(sa, ta);
+            for (let i = 0; i + 1 < path.length; i++) {
+                const ax = path[i][0]; const ay = path[i][1];
+                const dx = path[i + 1][0] - ax; const dy = path[i + 1][1] - ay;
+                const l = dx * dx + dy * dy;
+                const t = l ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / l)) : 0;
+                const ex = ax + t * dx - x; const ey = ay + t * dy - y;
+                const d = ex * ex + ey * ey;
+                if (d < bestD) { bestD = d; found = { edge, source, target, attrs }; }
+            }
+        });
+        return found;
+    }
+
+    /** Add a tag to a link: an rdf:Statement about the triple, with the tag as its rdfs:label. */
+    function tagLink(source, predicate, target, text) {
+        const tag = String(text || "").trim().slice(0, 80);
+        if (!tag || !predicate) return false;
+        const RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+        return app.mutate(w => {
+            const n = { "@id": `_:tag-${Math.random().toString(36).slice(2, 9)}`, "@type": w.key(`${RDF}Statement`) };
+            n[w.key(`${RDF}subject`)] = { "@id": w.id(source) };
+            n[w.key(`${RDF}predicate`)] = { "@id": w.id(predicate) };
+            n[w.key(`${RDF}object`)] = { "@id": w.id(target) };
+            n[w.key("http://www.w3.org/2000/01/rdf-schema#label")] = tag;
+            w.graph().push(n);
+            return true;
+        }, { reason: `Tagged a link: ${tag}` });
+    }
+
+    function untagLink(tag) {
+        return app.mutate(w => {
+            const g = w.graph();
+            const i = g.findIndex(n => n && (n["@id"] === tag.raw || n["@id"] === tag.statement));
+            if (i < 0) return false;
+            g.splice(i, 1);
+            return true;
+        }, { reason: `Removed the tag ${tag.text}` });
+    }
+
+    /** A one-line box at a place of the screen to type a tag. */
+    function askTag(x, y, link) {
+        const box = document.createElement("input");
+        box.type = "text";
+        box.className = "canvas-tag-input";
+        box.placeholder = "Tag for this link, then Enter";
+        box.maxLength = 80;
+        box.style.left = `${Math.max(6, x - 90)}px`;
+        box.style.top = `${Math.max(6, y - 14)}px`;
+        let done = false;
+        const end = keep => {
+            if (done) return;
+            done = true;
+            const v = box.value;
+            box.remove();
+            if (keep && v.trim()) tagLink(link.source, link.attrs.edgeType, link.target, v);
+        };
+        box.addEventListener("keydown", e => { e.stopPropagation(); if (e.key === "Enter") end(true); else if (e.key === "Escape") end(false); });
+        box.addEventListener("blur", () => end(true));
+        container.appendChild(box);
+        setTimeout(() => box.focus(), 20);
     }
 
     function redraw() {
@@ -865,6 +987,12 @@ function createCanvasTools(deps) {
         };
         const section = text => menu.appendChild(el("div", "canvas-menu-title", text));
 
+        const link = node ? null : linkAt(p.x, p.y);
+        if (link && link.attrs.edgeType && !app.isPreview()) {
+            section(`Link: ${String(link.attrs.label || "").slice(0, 40)}`);
+            item("🏷️", "Tag this link…", () => askTag(p.x, p.y, link), { hint: "A short label on the link itself (kept in the document as a statement about it)" });
+            (link.attrs.tags || []).slice(0, 6).forEach(t => item("✕", `Remove the tag “${String(t.text).slice(0, 30)}”`, () => untagLink(t)));
+        }
         const under = strokesAt(p.x, p.y)[0];
         if (under) {
             // A drawing under the mouse: select with it, or remove it.
@@ -1158,6 +1286,8 @@ function createCanvasTools(deps) {
         /** The pick-up or drop click ("pick" | "drop"), as the settings allow. */
         tick,
         nodesInside,
+        tagLink,
+        linkAt,
         /** A text note next to a node (it stays with the graph; shared in a room). Returns its id, or null. */
         addNote(nodeId, text, colour) {
             if (!graph.hasNode(nodeId) || strokes().length >= MAX_STROKES) return null;

@@ -2923,3 +2923,39 @@ p.welcome-foot { cursor: default; }
 .source-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 8px; }
 .source-status { min-height: 18px; margin: 6px 0 0; font-size: 12px; color: var(--text-secondary); }
 .source-status.error { color: var(--danger, #dc2626); }
+
+/* ── Typing a tag for a link ── */
+.canvas-tag-input {
+    position: absolute;
+    z-index: 30;
+    width: 200px;
+    padding: 4px 9px;
+    border: 1px solid var(--accent, #3b82f6);
+    border-radius: 12px;
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    font: 600 12px system-ui, -apple-system, "Segoe UI", sans-serif;
+    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.18);
+    outline: none;
+}
+
+/* ── The lock under the side expanders ── */
+.panel-lock {
+    position: absolute;
+    z-index: 120;
+    width: 20px;
+    height: 22px;
+    padding: 0;
+    border: 1px solid var(--border-default);
+    background: var(--bg-surface);
+    color: var(--text-secondary);
+    font-size: 10px;
+    line-height: 1;
+    cursor: pointer;
+    box-shadow: var(--shadow-sm);
+    transform: none;
+}
+.panel-lock.on-right { left: 100%; border-left: none; border-radius: 0 6px 6px 0; }
+.panel-lock.on-left { right: 100%; border-right: none; border-radius: 6px 0 0 6px; }
+.panel-lock:hover { background: var(--bg-hover); }
+.panel-lock.active { background: var(--accent-soft, #dbeafe); border-color: var(--accent, #3b82f6); }

@@ -600,7 +600,7 @@ function createAgentTools(app) {
                         : "get_document_overview — a document is open: look before you add. To begin from nothing instead, ask the user, then start_blank_document.",
                     blankCanvas: [
                         "1. start_blank_document { name, namespace, prefix } — an empty document with its own namespace. It replaces what is open (the user can undo): do it only when asked to start from scratch, or when now.blank is already true and a namespace is wanted.",
-                        "2. quick_add { classes, instances, links } — everything in ONE call. Classes are names (\"Laboratory\" or {label, subclass_of}); instances are {label, type}; links are {from, property, to} or {from, property, value}. type/from/to name things by label, also ones created in the same call. Unknown properties are declared for you. Read the skipped list in the answer: it lists what could not be resolved.",
+                        "2. quick_add { classes, instances, links } — everything in ONE call. Classes are names (\"Laboratory\" or {label, subclass_of}); instances are {label, type}; links are {from, property, to} or {from, property, value}, with an optional tag (a short label drawn on the link). type/from/to name things by label, also ones created in the same call. Unknown properties are declared for you. Read the skipped list in the answer: it lists what could not be resolved.",
                         "3. Repeat quick_add to grow the graph in a few large calls instead of many small ones (20–200 items per call is fine).",
                         "4. list_problems, then apply_problem_fix for what it finds. arrange_graph { layout: \"areas\" } (or view \"schema\", layout \"layered\" for classes) so the result reads well; show_in_graph { ids } to point the user at what you made; add_canvas_note for a remark or a question next to a node.",
                         "5. Tell the user what you added and what you skipped, in plain words.",
@@ -617,6 +617,7 @@ function createAgentTools(app) {
                         "reuse an existing vocabulary (schema.org, FOAF, DCAT…)": "search_terms, then use the prefixed name it returns as a type or property; declare_reused_term records the reuse",
                         "definitions, domains, ranges, datatypes": "create_class, create_property (after quick_add, set_property on the term)",
                         "property values on one node": "set_property / remove_property / add_type",
+                        "a label on a link itself": "tag_link { from, property, to, tag } (or tag inside a quick_add link)",
                         "take things out": "quick_remove { nodes } (many at once), delete_node (one)",
                         "how the user sees it": "arrange_graph { view, layout, square_links }, add_canvas_note { near, text }",
                         "questions about the data": "run_sparql (SELECT / ASK / CONSTRUCT)",
@@ -1668,7 +1669,7 @@ function createAgentTools(app) {
                         if (!nodeExists(p) && !plan.properties.some(x => x.iri === p)) plan.properties.push({ iri: p, label: spec.property, object: spec.value === undefined });
                     }
                     made.set(`prop:${norm(spec.property)}`, p);
-                    plan.links.push({ from, p, to, value: spec.value });
+                    plan.links.push({ from, p, to, value: spec.value, tag: to && spec.tag ? String(spec.tag).trim().slice(0, 80) : "" });
                 });
                 if (!plan.classes.length && !plan.instances.length && !plan.links.length) return fail(`Nothing was added. ${skipped.join("; ")}`);
                 let error = null;
@@ -1702,6 +1703,16 @@ function createAgentTools(app) {
                             const value = l.to ? { "@id": w.id(l.to) } : l.value;
                             if (node[key] === undefined) node[key] = value;
                             else node[key] = [].concat(node[key], [value]);
+                            if (l.tag) {
+                                // A tag on the link: a statement about the triple.
+                                const RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+                                const st = { "@id": `_:tag-${Math.random().toString(36).slice(2, 9)}`, "@type": w.key(`${RDF}Statement`) };
+                                st[w.key(`${RDF}subject`)] = { "@id": w.id(l.from) };
+                                st[w.key(`${RDF}predicate`)] = { "@id": w.id(l.p) };
+                                st[w.key(`${RDF}object`)] = { "@id": w.id(l.to) };
+                                st[w.key(`${RDFS}label`)] = l.tag;
+                                graph.push(st);
+                            }
                         });
                         return true;
                     } catch (err) {
@@ -1720,6 +1731,34 @@ function createAgentTools(app) {
                 });
             },
             summarize: (input, r) => `added ${(r.classes || []).length} classes, ${(r.instances || []).length} instances, ${r.links || 0} links`,
+        },
+        {
+            name: "tag_link",
+            title: "Tag a link",
+            description: "Put a short label on one link (edge) of the graph, e.g. \"since 2019\" or \"to verify\". It is drawn along the link. In the document it is standard RDF: an rdf:Statement naming the triple (rdf:subject, rdf:predicate, rdf:object) with the tag as rdfs:label, so SPARQL can read it. The link must exist. quick_add accepts the same as {from, property, to, tag}.",
+            write: true,
+            inputSchema: {
+                type: "object",
+                properties: { from: STR("The node the link starts at"), property: STR("The property of the link"), to: STR("The node the link points to"), tag: STR("The label (up to 80 characters)") },
+                required: ["from", "property", "to", "tag"],
+            },
+            annotations: { readOnlyHint: false },
+            run: ({ from, property, to, tag }) => {
+                const s = resolveNode(from); const o = resolveNode(to);
+                // The property by its name, or by its label when it is declared in the document.
+                let p = null;
+                try { p = resolveTerm(property); } catch (_) { p = null; }
+                if (!p || !JsonLd.isAbsoluteIri(p)) p = resolveNode(property);
+                if (!s || !o) return fail(`${s ? "to" : "from"} is not a node of the document.`);
+                if (!p) return fail(`Unknown property "${property}".`);
+                const node = model().nodes.get(s);
+                const linked = node && (node.props.get(p) || []).some(v => (v.kind === "iri" ? v.iri : v.linksTo) === o);
+                if (!linked) return fail(`There is no link ${compactNode(s)} —${compact(p)}→ ${compactNode(o)}. Add it first (quick_add or set_property).`);
+                const canvas = app.getCanvas && app.getCanvas();
+                if (!canvas || !canvas.tagLink(s, p, o, tag)) return fail("The tag could not be added.");
+                return ok({ from: compactNode(s), property: compact(p), to: compactNode(o), tag: String(tag).trim().slice(0, 80) });
+            },
+            summarize: input => `tagged ${input.from} → ${input.to}: ${input.tag}`,
         },
         {
             name: "quick_remove",
@@ -2012,7 +2051,8 @@ function createAgentTools(app) {
     async function followBefore(def, input) {
         caption(`🤖 Agent · ${def.title || def.name}…`, "busy");
         // Quick: nothing opens and nothing is typed; only the graph shows where the agent is.
-        if (settings.quick) {
+        // The same while the person has locked the panels.
+        if (settings.quick || (window.PanelLock && PanelLock.isLocked())) {
             if (def.name === "describe_node" && input.id) { const iri = resolveNode(input.id); if (iri && app.hasNode(iri)) app.selectNode(iri); }
             return;
         }
@@ -2046,7 +2086,7 @@ function createAgentTools(app) {
         const failed = Boolean(result && result.ok === false);
         if (changes && !failed) {
             const first = changes.added[0] || changes.changed[0];
-            if (settings.quick) {
+            if (settings.quick || (window.PanelLock && PanelLock.isLocked())) {
                 const ids = changes.added.concat(changes.changed).map(c => c.iri).filter(i => app.hasNode(i));
                 if (ids.length === 1) app.selectNode(ids[0]); else if (ids.length && app.showOnGraph) app.showOnGraph(ids.slice(0, 200), { quiet: true });
             } else if (first && app.hasNode(first.iri)) {

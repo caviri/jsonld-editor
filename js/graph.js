@@ -204,9 +204,27 @@ function buildGraphDataFromModel(model, validationLookup, options = {}) {
     let invalidCount = 0;
     let noValidationCount = 0;
 
+    // Tags on links: standard RDF reification. A node of type rdf:Statement that names a
+    // triple (rdf:subject, rdf:predicate, rdf:object) and carries rdfs:label values is not
+    // drawn as a node: its labels are shown on that link.
+    const RDF_NS = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+    const linkTags = new Map();
+    const statementIds = new Set();
     model.order.forEach(id => {
         const node = model.nodes.get(id);
-        if (!node) return;
+        if (!node || !node.types.includes(RDF_NS + "Statement")) return;
+        const one = p => { const v = (node.props.get(RDF_NS + p) || [])[0]; return v ? (v.kind === "iri" ? v.iri : v.linksTo || null) : null; };
+        const s = one("subject"); const p = one("predicate"); const o = one("object");
+        if (!s || !p || !o) return;
+        statementIds.add(id);
+        const key = `${s}|${o}|${p}`;
+        if (!linkTags.has(key)) linkTags.set(key, []);
+        (node.props.get("http://www.w3.org/2000/01/rdf-schema#label") || []).forEach(v => { if (v.value !== undefined && String(v.value).trim()) linkTags.get(key).push({ text: String(v.value), statement: id, raw: node.rawId || id }); });
+    });
+
+    model.order.forEach(id => {
+        const node = model.nodes.get(id);
+        if (!node || statementIds.has(id)) return;
         // Pure references (no definition, no properties) are rendered as external nodes later.
         if (node.definitions === 0 && node.props.size === 0 && node.types.length === 0) return;
         const primary = node.types.length ? getType(node.types[0]) : null;
@@ -247,7 +265,7 @@ function buildGraphDataFromModel(model, validationLookup, options = {}) {
         if (edgeSet.has(key)) return;
         edgeSet.add(key);
         const p = describePredicate(predicate, ctx);
-        edges.push({ source, target, label: p.label, color: p.color, type: predicate, curie: p.curie });
+        edges.push({ source, target, label: p.label, color: p.color, type: predicate, curie: p.curie, tags: linkTags.get(key) || [] });
         const pair = `${source}|${target}`;
         pairCounts.set(pair, (pairCounts.get(pair) || 0) + 1);
     }
@@ -600,6 +618,7 @@ function addGraphDataToGraph(graph, data) {
                 type: "arrow",
                 edgeType: edge.type,
                 edgeKind: edge.kind,
+                tags: edge.tags && edge.tags.length ? edge.tags : undefined,
                 originalColor: edge.color,
                 curvature: edge.curvature,
             });
