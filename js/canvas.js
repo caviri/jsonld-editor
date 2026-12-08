@@ -33,6 +33,7 @@ function createCanvasTools(deps) {
         ["select", "🖱️", "Select and pan", "Click selects a node, drag moves the view"],
         ["move", "✋", "Move nodes", "Drag a node to put it somewhere else"],
         ["pen", "✏️", "Draw", "Draw on the canvas; the drawing stays with the graph"],
+        ["lasso", "➰", "Select by drawing", "Draw around nodes to select them (the line is not kept)"],
         ["text", "🔤", "Write text", "Click the canvas and type; the text stays with the graph"],
         ["eraser", "🧽", "Erase drawings", "Drag over a drawing or a text to remove it"],
     ];
@@ -40,7 +41,8 @@ function createCanvasTools(deps) {
     const SETTINGS_KEY = "jsonld-editor:canvas";
     // grid: thin reference lines behind the graph · pulse: the ring on selection ·
     // vibrate: a tick when a node is picked up and dropped (devices that can) · sound: the same as a soft click.
-    const settings = Object.assign({ grid: true, pulse: true, vibrate: true, sound: false }, (() => { try { return JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"); } catch (_) { return {}; } })());
+    // tags: who drew what (shared session) · square: links with right angles instead of straight lines.
+    const settings = Object.assign({ grid: true, pulse: true, vibrate: true, sound: true, tags: true, square: false }, (() => { try { return JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"); } catch (_) { return {}; } })());
     let textInput = null;
 
     let tool = "select";
@@ -206,6 +208,9 @@ function createCanvasTools(deps) {
 
     // ── The grid behind the graph: thin lines that move and zoom with it ──
 
+    // The grid is redrawn with every frame of the graph: nothing may ease it into place,
+    // or it trails behind the nodes (the page animates `background` when the theme changes).
+    sigmaContainer.style.transition = "background-color 0.3s";
     function updateGrid() {
         if (!settings.grid || !visible()) { sigmaContainer.style.backgroundImage = ""; return; }
         const a = toView(0, 0);
@@ -239,19 +244,182 @@ function createCanvasTools(deps) {
         if (!settings.sound) return;
         try {
             audio = audio || new (window.AudioContext || window.webkitAudioContext)();
-            const now = audio.currentTime;
+            // A page's sound is asleep until a gesture wakes it (Safari, and Chrome after a reload).
+            if (audio.state === "suspended") audio.resume();
+            const now = audio.currentTime + 0.005;
+            const out = audio.createGain();
+            out.gain.value = kind === "drop" ? 0.5 : 0.38;
+            out.connect(audio.destination);
+            // A short blip in the range small speakers play well…
             const osc = audio.createOscillator();
-            const gain = audio.createGain();
-            osc.type = "triangle";
-            osc.frequency.setValueAtTime(kind === "drop" ? 150 : 210, now);
-            osc.frequency.exponentialRampToValueAtTime(kind === "drop" ? 70 : 120, now + 0.035);
-            gain.gain.setValueAtTime(0.0001, now);
-            gain.gain.exponentialRampToValueAtTime(kind === "drop" ? 0.22 : 0.14, now + 0.004);
-            gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.05);
-            osc.connect(gain).connect(audio.destination);
+            const g = audio.createGain();
+            osc.type = "sine";
+            osc.frequency.setValueAtTime(kind === "drop" ? 1250 : 1900, now);
+            osc.frequency.exponentialRampToValueAtTime(kind === "drop" ? 520 : 900, now + 0.045);
+            g.gain.setValueAtTime(0.0001, now);
+            g.gain.exponentialRampToValueAtTime(0.9, now + 0.003);
+            g.gain.exponentialRampToValueAtTime(0.0001, now + 0.07);
+            osc.connect(g).connect(out);
             osc.start(now);
-            osc.stop(now + 0.06);
+            osc.stop(now + 0.08);
+            // …with a tap of noise in front, which is what makes it a click.
+            const len = Math.floor(audio.sampleRate * 0.012);
+            const buf = audio.createBuffer(1, len, audio.sampleRate);
+            const data = buf.getChannelData(0);
+            for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
+            const noise = audio.createBufferSource();
+            noise.buffer = buf;
+            const hp = audio.createBiquadFilter();
+            hp.type = "highpass";
+            hp.frequency.value = 1800;
+            const ng = audio.createGain();
+            ng.gain.value = 0.55;
+            noise.connect(hp).connect(ng).connect(out);
+            noise.start(now);
         } catch (_) { /* no audio */ }
+    }
+
+    // ── Who drew it: a small tag in the drawing's colour, where it starts ──
+
+    function nameTag(name, x, y, color) {
+        ctx.font = "600 10px system-ui, -apple-system, 'Segoe UI', sans-serif";
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        const w = ctx.measureText(name).width + 10;
+        const h = 14;
+        const left = x + 6;
+        const top = y - h - 4;
+        ctx.globalAlpha = 0.92;
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(left, top, w, h, 4); else ctx.rect(left, top, w, h);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = "#fff";
+        ctx.fillText(name, left + 5, top + h / 2 + 0.5);
+    }
+
+    // ── Selecting with a drawing: the nodes inside a closed line ──
+
+    function insidePolygon(x, y, poly) {
+        let inside = false;
+        for (let i = 0, j = poly.length - 2; i < poly.length; j = i, i += 2) {
+            const xi = poly[i]; const yi = poly[i + 1]; const xj = poly[j]; const yj = poly[j + 1];
+            if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+        }
+        return inside;
+    }
+
+    /** The nodes inside a line given in graph coordinates (it is closed from its end to its start). */
+    function nodesInside(graphPts) {
+        if (!graphPts || graphPts.length < 6) return [];
+        const out = [];
+        graph.forEachNode((id, a) => { if (!a.hidden && insidePolygon(a.x, a.y, graphPts)) out.push(id); });
+        return out;
+    }
+
+    function selectNodes(ids, what) {
+        if (!ids.length) { notify(`No node inside ${what}.`, "info"); return 0; }
+        ui.selectNode(ids[0]);
+        ids.slice(1, 300).forEach(id => ui.selectNode(id, { additive: true }));
+        ids.slice(0, 60).forEach(id => pulse(id, penColor));
+        notify(`Selected ${ids.length} node${ids.length === 1 ? "" : "s"} inside ${what}.`, "success");
+        return ids.length;
+    }
+
+    /** The drawings (not texts) under a point of the screen. */
+    function strokesAt(x, y) {
+        const v = view();
+        return strokes().filter(s => {
+            if (s.v !== v || s.t === "text" || !s.pts) return false;
+            const p = viewportPoints(s);
+            for (let i = 0; i + 3 < p.length; i += 2) {
+                const dx = p[i + 2] - p[i]; const dy = p[i + 3] - p[i + 1];
+                const len = dx * dx + dy * dy;
+                const t = len ? Math.max(0, Math.min(1, ((x - p[i]) * dx + (y - p[i + 1]) * dy) / len)) : 0;
+                const ex = p[i] + t * dx - x; const ey = p[i + 1] + t * dy - y;
+                if (ex * ex + ey * ey <= 144) return true;
+            }
+            return false;
+        });
+    }
+
+    // ── Square links: the network's links with right angles, like the box diagram ──
+    // Drawn on a layer under the nodes; the straight links are hidden meanwhile.
+
+    const edgeLayer = document.createElement("canvas");
+    edgeLayer.id = "square-links-layer";
+    sigmaContainer.insertBefore(edgeLayer, sigmaContainer.firstChild);
+    const ectx = edgeLayer.getContext("2d");
+    const hideEdge = (edge, data) => Object.assign({}, data, { hidden: true });
+
+    function applySquare() {
+        sigma.setSetting("edgeReducer", settings.square ? hideEdge : null);
+        const b = document.getElementById("toggle-square-links");
+        if (b) { b.classList.toggle("active", settings.square); b.textContent = settings.square ? "┘ Square links ✓" : "┘ Square links"; }
+        sigma.refresh();
+    }
+
+    function drawSquareLinks() {
+        const r = container.getBoundingClientRect();
+        const dpr = window.devicePixelRatio || 1;
+        const w = Math.max(1, Math.round(r.width * dpr)); const h = Math.max(1, Math.round(r.height * dpr));
+        if (edgeLayer.width !== w || edgeLayer.height !== h) { edgeLayer.width = w; edgeLayer.height = h; }
+        ectx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ectx.clearRect(0, 0, r.width, r.height);
+        if (!settings.square || !visible() && !app.isPreview()) return;
+        const labels = sigma.getSetting("renderEdgeLabels");
+        const bg = getComputedStyle(document.documentElement).getPropertyValue("--bg-graph").trim() || "#fff";
+        graph.forEachEdge((edge, attrs, source, target, sa, ta) => {
+            if (attrs.hidden || sa.hidden || ta.hidden || source === target) return;
+            const a = toView(sa.x, sa.y);
+            const b = toView(ta.x, ta.y);
+            if (Math.max(a.x, b.x) < 0 || Math.min(a.x, b.x) > r.width || Math.max(a.y, b.y) < 0 || Math.min(a.y, b.y) > r.height) return;
+            const dx = b.x - a.x; const dy = b.y - a.y;
+            // Out sideways, across, in sideways; or the same turned, when the nodes are above one another.
+            const horizontal = Math.abs(dx) >= Math.abs(dy);
+            const pts = horizontal
+                ? [[a.x, a.y], [a.x + dx / 2, a.y], [a.x + dx / 2, b.y], [b.x, b.y]]
+                : [[a.x, a.y], [a.x, a.y + dy / 2], [b.x, a.y + dy / 2], [b.x, b.y]];
+            // Stop at the edge of the target node, where the arrow head goes.
+            const last = pts[3]; const prev = pts[2];
+            const seg = Math.hypot(last[0] - prev[0], last[1] - prev[1]) || 1;
+            const ux = (last[0] - prev[0]) / seg; const uy = (last[1] - prev[1]) / seg;
+            const stop = Math.min(seg, nodeRadius(target) + 3);
+            const end = [last[0] - ux * stop, last[1] - uy * stop];
+            const width = Math.max(1, (attrs.size || 2) * 0.7);
+            ectx.strokeStyle = attrs.color || "#94a3b8";
+            ectx.fillStyle = attrs.color || "#94a3b8";
+            ectx.lineWidth = width;
+            ectx.lineJoin = "round";
+            ectx.beginPath();
+            ectx.moveTo(pts[0][0], pts[0][1]);
+            const rad = Math.min(9, Math.abs(horizontal ? dx : dy) / 4, Math.abs(horizontal ? dy : dx) / 2);
+            ectx.arcTo(pts[1][0], pts[1][1], pts[2][0], pts[2][1], rad);
+            ectx.arcTo(pts[2][0], pts[2][1], end[0], end[1], rad);
+            ectx.lineTo(end[0], end[1]);
+            ectx.stroke();
+            if (seg > 10) {
+                const head = 5 + width;
+                ectx.beginPath();
+                ectx.moveTo(end[0] + ux * 1.5, end[1] + uy * 1.5);
+                ectx.lineTo(end[0] - ux * head - uy * head * 0.55, end[1] - uy * head + ux * head * 0.55);
+                ectx.lineTo(end[0] - ux * head + uy * head * 0.55, end[1] - uy * head - ux * head * 0.55);
+                ectx.closePath();
+                ectx.fill();
+            }
+            if (labels && attrs.label) {
+                const mx = (pts[1][0] + pts[2][0]) / 2; const my = (pts[1][1] + pts[2][1]) / 2;
+                ectx.font = "10px sans-serif";
+                ectx.textAlign = "center";
+                ectx.textBaseline = "middle";
+                const tw = ectx.measureText(attrs.label).width + 6;
+                ectx.fillStyle = bg;
+                ectx.fillRect(mx - tw / 2, my - 7, tw, 14);
+                ectx.fillStyle = attrs.color || "#64748b";
+                ectx.fillText(attrs.label, mx, my);
+            }
+        });
     }
 
     function redraw() {
@@ -264,8 +432,16 @@ function createCanvasTools(deps) {
             if (s.v !== v) return;
             if (s.t === "text") drawText(s);
             else if (s.pts && s.pts.length >= 2) strokePath(viewportPoints(s), s.c || "#e11d48", s.w || 3);
+            // Who made it, next to where it starts (shared session).
+            if (settings.tags && s.by) {
+                if (s.t === "text") { const b = textBox(s); nameTag(s.by, b.x + b.w, b.y + 12, s.c || "#64748b"); } else if (s.pts && s.pts.length >= 2) { const p = toView(s.pts[0], s.pts[1]); nameTag(s.by, p.x, p.y, s.c || "#64748b"); }
+            }
         });
-        if (drawing) strokePath(drawing.pts, penColor, 3);
+        if (drawing && drawing.lasso) {
+            ctx.setLineDash([6, 5]);
+            strokePath(drawing.pts.concat(drawing.pts.slice(0, 2)), penColor, 2);
+            ctx.setLineDash([]);
+        } else if (drawing) strokePath(drawing.pts, penColor, 3);
 
         // Rings that stay (SHACL): the node, and under it the properties at fault.
         highlights.forEach(h => {
@@ -404,6 +580,7 @@ function createCanvasTools(deps) {
         if (tool === "text") { e.preventDefault(); startText(p.x, p.y); return; }
         ink.setPointerCapture(e.pointerId);
         if (tool === "pen") drawing = { pts: [p.x, p.y] };
+        else if (tool === "lasso") drawing = { pts: [p.x, p.y], lasso: true };
         else if (tool === "eraser") { erasing = true; eraseAt(p.x, p.y); }
         e.preventDefault();
     });
@@ -415,7 +592,15 @@ function createCanvasTools(deps) {
         } else if (erasing) eraseAt(p.x, p.y);
     });
     const endStroke = () => {
-        if (drawing) { const pts = drawing.pts; drawing = null; addStroke(pts); }
+        if (drawing && drawing.lasso) {
+            // The line is only a gesture: select what it goes around.
+            const pts = drawing.pts;
+            drawing = null;
+            const g = [];
+            for (let i = 0; i < pts.length; i += 2) { const q = toGraph(pts[i], pts[i + 1]); g.push(q.x, q.y); }
+            redraw();
+            if (g.length >= 6) selectNodes(nodesInside(g), "the line you drew");
+        } else if (drawing) { const pts = drawing.pts; drawing = null; addStroke(pts); }
         erasing = false;
     };
     ink.addEventListener("pointerup", endStroke);
@@ -440,12 +625,56 @@ function createCanvasTools(deps) {
         ui.setDragMode(tool === "move");
         container.dataset.tool = tool;
         if (tool !== "text") closeTextInput(true);
-        if (drawBtn) drawBtn.classList.toggle("active", tool === "pen" || tool === "eraser" || tool === "text");
-        if (drawBtn) drawBtn.textContent = tool === "eraser" ? "🧽" : tool === "text" ? "🔤" : "✏️";
+        if (drawBtn) drawBtn.classList.toggle("active", tool === "pen" || tool === "eraser" || tool === "text" || tool === "lasso");
+        if (drawBtn) drawBtn.textContent = tool === "eraser" ? "🧽" : tool === "text" ? "🔤" : tool === "lasso" ? "➰" : "✏️";
         if (shared && !penColorChosen) penColor = shared.user().color || penColor;
     }
 
-    if (drawBtn) drawBtn.addEventListener("click", () => setTool(tool === "pen" || tool === "eraser" || tool === "text" ? "select" : "pen"));
+    if (drawBtn) drawBtn.addEventListener("click", () => setTool(tool === "pen" || tool === "eraser" || tool === "text" || tool === "lasso" ? "select" : "pen"));
+
+    // Square links: a switch at the end of the layout menu.
+    const layoutMenu = document.getElementById("layout-menu");
+    if (layoutMenu) {
+        const sq = document.createElement("button");
+        sq.type = "button";
+        sq.id = "toggle-square-links";
+        sq.className = "layout-menu-toggle";
+        sq.title = "Draw the links with right angles, like the box diagram";
+        sq.addEventListener("click", e => { e.stopPropagation(); settings.square = !settings.square; try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (_) { /* storage blocked */ } applySquare(); });
+        layoutMenu.appendChild(sq);
+    }
+
+    // The middle button drags the canvas, whatever the tool.
+    let panning = null;
+    container.addEventListener("mousedown", e => { if (e.button === 1 && (e.target === ink || sigmaContainer.contains(e.target))) e.preventDefault(); }, true);
+    container.addEventListener("pointerdown", e => {
+        if (e.button !== 1 || !(e.target === ink || sigmaContainer.contains(e.target)) || !visible()) return;
+        e.preventDefault();
+        e.stopPropagation();
+        closeMenu();
+        panning = { id: e.pointerId, last: localPoint(e) };
+        container.setPointerCapture(e.pointerId);
+        container.classList.add("panning");
+    }, true);
+    container.addEventListener("pointermove", e => {
+        if (!panning || e.pointerId !== panning.id) return;
+        const p = localPoint(e);
+        const a = sigma.viewportToFramedGraph(panning.last);
+        const b = sigma.viewportToFramedGraph(p);
+        const cam = sigma.getCamera();
+        const st = cam.getState();
+        cam.setState({ x: st.x + a.x - b.x, y: st.y + a.y - b.y });
+        panning.last = p;
+    }, true);
+    const endPan = e => {
+        if (!panning || (e && e.pointerId !== panning.id)) return;
+        try { container.releasePointerCapture(panning.id); } catch (_) { /* released */ }
+        panning = null;
+        container.classList.remove("panning");
+    };
+    container.addEventListener("pointerup", endPan, true);
+    container.addEventListener("pointercancel", endPan, true);
+    container.addEventListener("auxclick", e => { if (e.button === 1) e.preventDefault(); });
     // The ✋ button keeps working: it is the "move nodes" tool.
     if (dragBtn) dragBtn.addEventListener("click", () => setTimeout(() => { tool = ui.isDragMode() ? "move" : "select"; container.dataset.tool = tool; if (drawBtn) { drawBtn.classList.remove("active"); drawBtn.textContent = "✏️"; } }, 0));
     document.addEventListener("keydown", e => {
@@ -495,6 +724,14 @@ function createCanvasTools(deps) {
         };
         const section = text => menu.appendChild(el("div", "canvas-menu-title", text));
 
+        const under = strokesAt(p.x, p.y)[0];
+        if (under) {
+            // A drawing under the mouse: select with it, or remove it.
+            const inside = nodesInside(under.pts);
+            section(under.by ? `Drawing by ${String(under.by).slice(0, 30)}` : "This drawing");
+            item("➰", `Select the ${inside.length} node${inside.length === 1 ? "" : "s"} inside`, () => selectNodes(inside, "the drawing"), { hint: "The drawing is closed from its end to its start" });
+            item("🧽", "Erase this drawing", () => { if (shared) shared.removeStrokes([under.id]); else localStrokes = localStrokes.filter(s => s.id !== under.id); redraw(); });
+        }
         if (node) {
             const attrs = graph.getNodeAttributes(node);
             section(String(attrs.label || node).slice(0, 48));
@@ -522,7 +759,7 @@ function createCanvasTools(deps) {
         menu.appendChild(colors);
 
         const mine = strokes().filter(s => s.v === view()).length;
-        if (mine || shared) section("Canvas");
+        section("Canvas");
         if (mine) {
             item("🗑", shared ? "Clear drawings and text (for everyone)" : "Clear drawings and text", b => {
                 if (!b.classList.contains("confirm")) { b.classList.add("confirm"); b.querySelector(".canvas-menu-label").textContent = `Really clear ${mine} item${mine === 1 ? "" : "s"}?`; return; }
@@ -531,6 +768,7 @@ function createCanvasTools(deps) {
             }, { danger: true, keep: true });
         }
         if (shared) item("📡", "Cast my view to everyone…", castView, { hint: "The others see the graph as you do: same view, zoom and place" });
+        if (app.welcome) item("⚙️", "Settings…", () => app.welcome.openSettings(), { hint: "Grid, sounds, tooltips, theme and the other switches" });
 
         container.appendChild(menu);
         // Keep it inside the graph area.
@@ -758,7 +996,7 @@ function createCanvasTools(deps) {
 
     // ── Wiring ──
 
-    sigma.on("afterRender", () => { updateGrid(); placeCursors(); redraw(); });
+    sigma.on("afterRender", () => { updateGrid(); drawSquareLinks(); placeCursors(); redraw(); });
     window.addEventListener("theme-changed", updateGrid);
     // Picking a node up and putting it down (move tool).
     sigma.on("downNode", () => { if (ui.isDragMode()) tick("pick"); });
@@ -767,6 +1005,7 @@ function createCanvasTools(deps) {
     // My own selection pulses in the accent colour; the others' in theirs (shared session).
     ui.onSelectionChange((id, ids) => { if (id && (!ids || ids.length <= 1 || ids[ids.length - 1] === id)) pulse(id, shared ? shared.user().color : "#2563eb"); });
     setTool("select");
+    applySquare();
     redraw();
 
     return {
@@ -775,6 +1014,9 @@ function createCanvasTools(deps) {
         tools: () => TOOLS.map(t => ({ id: t[0], title: t[2] })),
         pulse,
         /** Rings that stay around nodes, with notes under them (SHACL results); [] clears them. */
+        /** The pick-up or drop click ("pick" | "drop"), as the settings allow. */
+        tick,
+        nodesInside,
         setHighlights(list) { highlights = Array.isArray(list) ? list : []; redraw(); },
         highlights: () => highlights.slice(),
         castView,
@@ -791,7 +1033,9 @@ function createCanvasTools(deps) {
             settings[key] = Boolean(value);
             try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (_) { /* storage blocked */ }
             updateGrid();
-            if (key === "sound" && value) tick("pick");
+            if (key === "square") applySquare();
+            redraw();
+            if (key === "sound" && value) { tick("pick"); setTimeout(() => tick("drop"), 260); }
         },
         afterRender,
         onDiagram: () => { closeMenu(); placeCursors(); redraw(); },

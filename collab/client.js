@@ -232,6 +232,7 @@ export async function startCollab(host, config) {
         // A mouse moves many times a second: only a change of who is here, what they
         // select or where they edit redraws the marks, the bar and the lists.
         let presenceKey = "";
+        let lastCaretKey = "";
         const focusOf = new Map();
         const seenCasts = new Set();
         provider.awareness.on("change", () => {
@@ -252,8 +253,13 @@ export async function startCollab(host, config) {
                 }
             });
             if (canvas) canvas.sharedChanged("cursors");
+            // A cursor that moved inside the same node only redraws the cursors in the text.
+            const carets = [];
+            provider.awareness.getStates().forEach((st, clientId) => { if (st && st.caret && clientId !== c.ydoc.clientID) carets.push([clientId, st.caret.dl, st.caret.ch, st.fmt]); });
+            const caretKey = JSON.stringify(carets);
             const key = JSON.stringify(parts);
-            if (key === presenceKey) return;
+            if (key === presenceKey) { if (caretKey !== lastCaretKey) { lastCaretKey = caretKey; if (c.ready) editorPresence(); } return; }
+            lastCaretKey = caretKey;
             presenceKey = key;
             applyMarks();
             emit("presence");
@@ -489,9 +495,10 @@ export async function startCollab(host, config) {
         clearTimeout(cursorTimer);
         cursorTimer = setTimeout(() => {
             if (!host.editor.isJsonldEditorOpen()) { setPresence({ editing: null }); return; }
-            const raw = host.editor.nodeAtCursor();
-            setPresence({ editing: raw ? host.rawToIri(raw) : null });
-        }, 250);
+            // The node, and where in its block: the others draw my cursor in their text.
+            const c = host.editor.cursorInNode();
+            setPresence({ editing: c ? host.rawToIri(c.raw) : null, caret: c ? { dl: c.dl, ch: c.ch } : null, fmt: c ? c.fmt : null });
+        }, 120);
     });
 
     function others() {
@@ -530,7 +537,19 @@ export async function startCollab(host, config) {
         host.sigma.refresh();
         const d = host.getDiagram();
         if (d && d.setMarks) d.setMarks(marks);
-        host.editor.setPresence(others().filter(o => !o.self && (o.editing || o.focus)).map(o => ({ nodeId: o.editing || o.focus, name: o.user.name, color: o.user.color, typing: o.typing && Boolean(o.editing) })));
+        editorPresence();
+    }
+
+    /** The others in my text: the node each one is on, and the cursor of those who are writing. */
+    function editorPresence() {
+        const c = current;
+        if (!c) return;
+        const list = [];
+        c.provider.awareness.getStates().forEach((st, clientId) => {
+            if (!st || !st.user || clientId === c.ydoc.clientID || !(st.editing || st.focus)) return;
+            list.push({ nodeId: st.editing || st.focus, name: st.user.name, color: st.user.color, typing: Boolean(st.typing) && Boolean(st.editing), at: st.editing && st.caret ? st.caret : null, fmt: st.fmt || null });
+        });
+        host.editor.setPresence(list);
     }
 
     function remoteEntry(e) {

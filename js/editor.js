@@ -22,6 +22,8 @@ function createEditor() {
     let undoHandler = null;           // live collaboration: (kind) => true when it handled undo/redo
     let presence = [];                // live collaboration: [{ nodeId, name, color }]
     let presenceMarks = [];
+    const WRAP_KEY = "jsonld-editor:editor-wrap";
+    let wrapLines = (() => { try { return localStorage.getItem(WRAP_KEY) !== "0"; } catch (_) { return true; } })();
 
     /**
      * Syntax overlay for JSON-LD: absolute IRIs, prefixed names (prefix dimmed),
@@ -588,7 +590,17 @@ function createEditor() {
         return best ? best.raw : null;
     }
 
-    /** Where the others are: a gutter mark and a name tag on each person's node. */
+    /** Where my cursor is, as others can find it in their own text: the node, the line inside its block, the column. */
+    function cursorInNode() {
+        if (!cm) return null;
+        const raw = nodeAtCursor();
+        if (!raw) return null;
+        const b = sourceIndex.blocks.get(raw);
+        const c = cm.getCursor();
+        return { raw, dl: c.line - b.startLine, ch: c.ch, fmt: format };
+    }
+
+    /** Where the others are: a gutter mark and a name tag on each person's node, and their cursor when they write in the same format. */
     function setPresence(list) {
         presence = Array.isArray(list) ? list : [];
         drawPresence();
@@ -606,6 +618,25 @@ function createEditor() {
             if (!byLine.has(block.startLine)) byLine.set(block.startLine, []);
             byLine.get(block.startLine).push(p);
         });
+        // A cursor for each person who is in the text, in the same format as mine: a thin bar in their colour.
+        presence.forEach(p => {
+            delete p.caretLine;
+            if (!p.at || p.fmt !== format) return;
+            const { block } = locateNode(p.nodeId);
+            if (!block) return;
+            const line = Math.min(block.endLine, Math.max(block.startLine, block.startLine + (p.at.dl || 0)));
+            if (line > cm.lastLine()) return;
+            const caret = document.createElement("span");
+            caret.className = `cm-collab-caret${p.typing ? " typing" : ""}`;
+            caret.style.borderLeftColor = p.color;
+            const flag = document.createElement("span");
+            flag.className = "cm-collab-caret-flag";
+            flag.style.background = p.color;
+            flag.textContent = p.name;
+            caret.appendChild(flag);
+            presenceMarks.push(cm.setBookmark({ line, ch: Math.min(p.at.ch || 0, cm.getLine(line).length) }, { widget: caret, insertLeft: true }));
+            p.caretLine = line;
+        });
         byLine.forEach((people, line) => {
             if (line > cm.lastLine()) return;
             const mark = document.createElement("span");
@@ -616,6 +647,8 @@ function createEditor() {
             const tag = document.createElement("span");
             tag.className = "cm-collab-tag";
             people.forEach(p => {
+                // The cursor already carries the name.
+                if (p.caretLine !== undefined) return;
                 const t = document.createElement("span");
                 t.className = `cm-collab-name${p.typing ? " typing" : ""}`;
                 t.style.background = p.color;
@@ -864,7 +897,8 @@ function createEditor() {
             // Phones and tablets: contenteditable works with on-screen keyboards and selection handles.
             inputStyle: coarsePointer ? "contenteditable" : "textarea",
             lineNumbers: true,
-            lineWrapping: false,
+            // A long line continues below (indented like its start); line numbers still count real lines.
+            lineWrapping: wrapLines,
             tabSize: 2,
             indentUnit: 2,
             viewportMargin: 20,
@@ -888,6 +922,13 @@ function createEditor() {
                 "Shift-Ctrl-Z": editor => { if (!(undoHandler && undoHandler("redo"))) editor.redo(); },
                 "Shift-Cmd-Z": editor => { if (!(undoHandler && undoHandler("redo"))) editor.redo(); },
             },
+        });
+        // A wrapped line continues under its own text, a little further in: it reads as the same line.
+        cm.on("renderLine", (editor, line, elt) => {
+            if (!wrapLines) { elt.style.textIndent = ""; elt.style.paddingLeft = ""; return; }
+            const indent = (CodeMirror.countColumn(line.text, null, editor.getOption("tabSize")) + 2) * editor.defaultCharWidth();
+            elt.style.textIndent = `-${indent}px`;
+            elt.style.paddingLeft = `${8 + indent}px`;
         });
         cm.setValue(initialText);
         cm.clearHistory();
@@ -924,6 +965,14 @@ function createEditor() {
         scrollEditorToLine(Math.floor(ratio * Math.max(0, cm.lineCount() - 1)), true);
     });
     jsonldToggleMinimapBtn.addEventListener("click", () => setMinimapVisibility(!minimapVisible));
+    const wrapBtn = document.getElementById("jsonld-wrap-btn");
+    function setWrap(on) {
+        wrapLines = Boolean(on);
+        try { localStorage.setItem(WRAP_KEY, wrapLines ? "1" : "0"); } catch (_) { /* storage blocked */ }
+        if (cm) { cm.setOption("lineWrapping", wrapLines); cm.refresh(); }
+        if (wrapBtn) { wrapBtn.classList.toggle("active", wrapLines); wrapBtn.textContent = wrapLines ? "Wrap ✓" : "Wrap"; }
+    }
+    if (wrapBtn) { wrapBtn.addEventListener("click", () => setWrap(!wrapLines)); wrapBtn.classList.toggle("active", wrapLines); wrapBtn.textContent = wrapLines ? "Wrap ✓" : "Wrap"; }
     if (jsonldFormatBtn) jsonldFormatBtn.addEventListener("click", () => formatDocument());
 
     // ── Source format (JSON-LD / Turtle) ──────
@@ -964,13 +1013,13 @@ function createEditor() {
         cssVar: "--editor-width",
         edge: "right",
         min: 300,
-        defaultWidth: 440,
+        defaultWidth: 580,
         maxFn: () => {
             const main = document.getElementById("main-content");
             const sidebar = document.getElementById("sidebar");
             return main.clientWidth - (sidebar ? sidebar.getBoundingClientRect().width : 0) - 220;
         },
-        storageKey: "jsonld-editor:editor-width",
+        storageKey: "jsonld-editor:editor-width-2",
         onResize: () => { if (cm) cm.refresh(); updateMinimapViewport(); },
     });
     const expandBtn = document.getElementById("jsonld-expand-btn");
@@ -1017,6 +1066,8 @@ function createEditor() {
         nodeAtCursor,
         setPresence,
         enablePresenceGutter,
+        cursorInNode,
+        setWrap,
         setUndoHandler: fn => { undoHandler = fn; },
         onCursorActivity: fn => { if (cm) cm.on("cursorActivity", () => fn()); },
         clearHistory: () => { if (cm) cm.clearHistory(); },

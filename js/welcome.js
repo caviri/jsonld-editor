@@ -284,14 +284,25 @@ function createWelcome(app, deps) {
             l.append(cb, t);
             list.appendChild(l);
         };
+        // A switch that is a (now hidden) button of the page: read its state, press it.
+        const buttonRow = (title, hint, id) => {
+            const b = document.getElementById(id);
+            if (b) row(title, hint, b.classList.contains("active"), () => b.click());
+        };
         const canvas = app.getCanvas && app.getCanvas();
         const c = canvas ? canvas.settings() : {};
         row("Show this page when the editor opens", "🏠 next to the title brings it back at any time", wantsStart(), on => { try { localStorage.setItem(START_KEY, on ? "1" : "0"); } catch (_) { /* ignore */ } });
         if (window.themeManager) row("Dark theme", "", window.themeManager.get() === "dark", on => { window.themeManager.set(on ? "dark" : "light"); window.themeManager.updateToggleButton(); });
         if (canvas) {
+            buttonRow("Tooltips on the graph", "A card with the type and values when the mouse is over a node or a link", "toggle-tooltip");
+            buttonRow("Tables follow the selection", "Clicking a node opens its row in Data & tools", "toggle-sync");
+            buttonRow("Show rdf:type links", "Draw a link from each instance to its class", "toggle-type-links");
+            buttonRow("Wrap long lines in the editor", "A long line continues below without becoming a new line", "jsonld-wrap-btn");
+            row("Square links", "Draw the network's links with right angles, like the box diagram (also in the layout menu ⊞)", c.square, on => canvas.setSetting("square", on));
+            row("Name tags on drawings", "In a shared session, who drew or wrote each thing on the canvas", c.tags, on => canvas.setSetting("tags", on));
             row("Grid behind the graph", "Thin reference lines that move and zoom with the nodes", c.grid, on => canvas.setSetting("grid", on));
             row("Pulse on selection", "A ring grows and comes back around a node when someone selects it", c.pulse, on => canvas.setSetting("pulse", on));
-            row("Click sound on drag and drop", "A soft click when you pick a node up and put it down (move tool ✋)", c.sound, on => canvas.setSetting("sound", on));
+            row("Click sound on drag and drop", "A click when you pick a node up and put it down with the move tool ✋. Switching it on plays both clicks", c.sound, on => canvas.setSetting("sound", on));
             row("Vibration on drag and drop", c.canVibrate ? "A short tick on phones and tablets with a vibration motor. A laptop trackpad's motor cannot be reached from a web page: use the click sound there" : "Not available in this browser. A laptop trackpad's motor cannot be reached from a web page: use the click sound", c.vibrate && c.canVibrate, on => canvas.setSetting("vibrate", on), !c.canVibrate);
         }
         const agents = window.jsonldEditor && window.jsonldEditor.agents;
@@ -302,6 +313,36 @@ function createWelcome(app, deps) {
         }
         sec.appendChild(list);
         return sec;
+    }
+
+    /** The settings on their own (⚙ in the graph's buttons, and in the right-click menu). */
+    let settingsOverlay = null;
+    function closeSettings() {
+        if (settingsOverlay) { settingsOverlay.remove(); settingsOverlay = null; document.removeEventListener("keydown", onSettingsKey, true); }
+    }
+    function onSettingsKey(e) { if (e.key === "Escape" && settingsOverlay) { e.stopPropagation(); closeSettings(); } }
+    function openSettings() {
+        closeSettings();
+        settingsOverlay = el("div", "modal-overlay settings-overlay");
+        settingsOverlay.id = "settings-overlay";
+        const box = el("div", "modal settings-modal");
+        box.setAttribute("role", "dialog");
+        box.setAttribute("aria-label", "Settings");
+        box.appendChild(settingsSection());
+        box.appendChild(el("p", "welcome-note", "Kept in this browser."));
+        const actions = el("div", "wb-actions");
+        actions.appendChild(button("Done", "wb-btn primary", closeSettings));
+        box.appendChild(actions);
+        settingsOverlay.appendChild(box);
+        settingsOverlay.addEventListener("click", e => { if (e.target === settingsOverlay) closeSettings(); });
+        document.addEventListener("keydown", onSettingsKey, true);
+        document.body.appendChild(settingsOverlay);
+    }
+    const controls = document.getElementById("controls");
+    if (controls) {
+        const gear = button("⚙️", "control-btn", openSettings, "Settings: grid, sounds, tooltips, table sync, type links, theme…");
+        gear.id = "settings-btn";
+        controls.insertBefore(gear, document.getElementById("info-btn"));
     }
 
     function render() {
@@ -486,5 +527,5 @@ function createWelcome(app, deps) {
         });
     }
 
-    return { open, close, isOpen: () => Boolean(overlay), wantsStart, remember, library: readIndex, forget, stats, updateBanner, tools: () => toolList().map(t => ({ title: t[1], what: t[2] })) };
+    return { openSettings, closeSettings, open, close, isOpen: () => Boolean(overlay), wantsStart, remember, library: readIndex, forget, stats, updateBanner, tools: () => toolList().map(t => ({ title: t[1], what: t[2] })) };
 }
