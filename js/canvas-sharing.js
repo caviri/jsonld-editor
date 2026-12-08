@@ -67,6 +67,7 @@ function createCanvasSharing(core) {
             if (s && (Math.abs(s[0] - a.x) > 0.05 || Math.abs(s[1] - a.y) > 0.05)) { graph.setNodeAttribute(id, "x", s[0]); graph.setNodeAttribute(id, "y", s[1]); moved += 1; }
         });
         if (moved) sigma.refresh();
+        if (moved && core.undo) core.undo.rebase();        // not a step to undo
     }
 
     /** Another document or graph view is being drawn: are there places kept for it? */
@@ -94,6 +95,7 @@ function createCanvasSharing(core) {
     /** The others moved nodes: put mine in the same places. */
     function adoptPositions() {
         if (!core.shared) return;
+        if (core.undo) core.undo.flushLayout();            // a layout of mine they are about to stop: what it did is a step
         const v = view();
         let moved = 0;
         graph.forEachNode((id, a) => {
@@ -105,7 +107,7 @@ function createCanvasSharing(core) {
                 moved += 1;
             }
         });
-        if (moved) { ui.stopLayout(); sigma.refresh(); }
+        if (moved) { ui.stopLayout(); sigma.refresh(); if (core.undo) core.undo.rebase(); }   // their moves are not mine to undo
     }
 
     // A layout I caused is sent to the others. One caused by someone else's edit is not:

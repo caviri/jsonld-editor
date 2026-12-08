@@ -313,6 +313,11 @@ ${link ? `<p>&gt; <a href="${esc(link)}">open the editor connected to this relay
 
         if (parts[1] === "me" && method === "GET") return json(res, 200, { ok: true, user });
 
+        // "Can only look" (a guest link made with that role): every route that changes
+        // something is refused, whatever it is. Only GET reads; a new route that changes
+        // something with another method is covered without being named here.
+        if (user.role === "read" && method !== "GET") return fail(res, 403, "You can look, not edit: your guest link is read-only.");
+
         // A guest (signed in with a guest link) reads and edits one room, and nothing else.
         if (user.scope) {
             const inRoom = parts[1] === "docs" && parts[2] === user.scope;
@@ -399,9 +404,10 @@ ${link ? `<p>&gt; <a href="${esc(link)}">open the editor connected to this relay
         if (sub === "invites" && parts.length === 4 && method === "POST") {
             if (!config.authEnabled) return fail(res, 400, "This server has no password: the plain link is enough.");
             const b = await body(req, 8192);
-            const inv = auth.createInvite({ doc: id, hours: b.hours, by: user.name });
-            console.log(`[invite] ${user.name} made a guest link for ${id}, valid until ${new Date(inv.exp).toISOString()}`);
-            return json(res, 201, { ok: true, invite: inv.token, expiresAt: new Date(inv.exp).toISOString() });
+            if (b.role !== undefined && b.role !== "edit" && b.role !== "read") return fail(res, 400, "The role of a guest link is \"edit\" or \"read\".");
+            const inv = auth.createInvite({ doc: id, hours: b.hours, by: user.name, role: b.role });
+            console.log(`[invite] ${user.name} made a guest link for ${id} (${inv.role === "read" ? "can only look" : "can edit"}), valid until ${new Date(inv.exp).toISOString()}`);
+            return json(res, 201, { ok: true, invite: inv.token, role: inv.role, expiresAt: new Date(inv.exp).toISOString() });
         }
         // Ask people who are online in other rooms to come to this one.
         if (sub === "invite" && parts.length === 4 && method === "POST") {

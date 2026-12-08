@@ -85,6 +85,39 @@ export async function startCollab(host, config) {
     let status = "offline";
     const flashes = [];          // { iri, color, name, until }
 
+    // ── Can only look ──
+    // The role is in the signed session (a read-only guest link). The server enforces it:
+    // it drops every document update of such a connection and refuses the API routes that
+    // change something. Here the edit is stopped before it is made, so this person's copy
+    // never differs from the room's.
+    const readOnly = () => Boolean(session && session.user && session.user.role === "read");
+    const READ_ONLY_TEXT = "You can look, not edit: your guest link is read-only. Nothing in this room can be changed from here (the document, drawings and notes, where the nodes are, saved views).";
+    let refusedAt = 0;
+    /** Say (once in a while) that this person cannot edit, and put their text back as the room has it. Returns false. */
+    function refuseEdit(quiet) {
+        const now = Date.now();
+        if (!quiet && now - refusedAt > 5000) { refusedAt = now; host.notify(READ_ONLY_TEXT, "warning"); }
+        if (current && current.ready && host.isEditorDirty()) discardLocalEdit();
+        return false;
+    }
+    /** The source editor takes no typing from someone who can only look (the cursor and the selection still work). */
+    function lockSource() {
+        const area = document.getElementById("jsonld-editor-textarea");
+        const cm = area && area.nextElementSibling && area.nextElementSibling.CodeMirror;
+        const on = readOnly() && Boolean(current);
+        if (cm && Boolean(cm.getOption("readOnly")) !== on) cm.setOption("readOnly", on);
+        document.body.classList.toggle("collab-read-only", on);
+    }
+    /** The shared canvas for someone who can only look: it reads, and its changes are refused. */
+    function lookOnly(adapter) {
+        if (!readOnly()) return adapter;
+        ["addStroke", "addStrokes", "restoreStrokes", "removeStrokes", "setView", "deleteView"].forEach(k => { if (typeof adapter[k] === "function") adapter[k] = () => { refuseEdit(); }; });
+        // A layout on this screen moves the nodes here only: not an attempt to edit.
+        adapter.setPos = () => {};
+        adapter.readOnly = true;
+        return adapter;
+    }
+
     // ── Server API ──
 
     async function api(method, path, body) {
@@ -112,15 +145,29 @@ export async function startCollab(host, config) {
         return session.user;
     }
 
+    /** What an invitation says about its role, to word the sign-in form (the server checks the signature; this is only read). */
+    function inviteRole(token) {
+        try {
+            const body = String(token).split(".")[0].replace(/-/g, "+").replace(/_/g, "/");
+            const p = JSON.parse(atob(body));
+            return p && p.role !== undefined && p.role !== null && p.role !== "edit" ? "read" : "edit";
+        } catch (_) { return "edit"; }
+    }
+
     async function ensureSession(ui) {
         if (session && session.user && session.user.exp > Date.now() + 60000) {
-            try { await api("GET", "me"); return; } catch (err) { if (err.status !== 401) throw err; }
+            try {
+                // What the server reads in the signed token is the truth about the role, not what this browser kept.
+                const me = await api("GET", "me");
+                if (me && me.user && me.user.role === "read") session.user.role = "read"; else delete session.user.role;
+                return;
+            } catch (err) { if (err.status !== 401) throw err; }
         }
         let error = null;
         for (;;) {
             const invited = Boolean(inviteToken && config.auth);
             const known = Boolean(givenPassword) && config.auth && !invited;
-            const form = await ui.showLogin({ title: config.title, auth: config.auth && !invited && !known, invited, server: config.server ? new URL(config.server).host : null, error, last: (readJson(SESSION_KEY) || {}).user || session && session.user });
+            const form = await ui.showLogin({ title: config.title, auth: config.auth && !invited && !known, invited, invitedToLook: invited && inviteRole(inviteToken) === "read", server: config.server ? new URL(config.server).host : null, error, last: (readJson(SESSION_KEY) || {}).user || session && session.user });
             if (form === "__leave") { window.CollabBoot.disconnect(); return new Promise(() => {}); }
             try {
                 await signIn(known ? Object.assign({}, form, { password: givenPassword }) : form, invited ? inviteToken : null);
@@ -157,6 +204,7 @@ export async function startCollab(host, config) {
         current = null;
         clearTimeout(c.pullTimer);
         if (host.getCanvas()) host.getCanvas().setShared(null);
+        lockSource();
         try { c.provider.destroy(); } catch (_) { /* ignore */ }
         try { c.undo.destroy(); } catch (_) { /* ignore */ }
         c.ydoc.destroy();
@@ -165,6 +213,13 @@ export async function startCollab(host, config) {
     function openDoc(id, ui) {
         closeDoc();
         const ydoc = new Y.Doc();
+        if (readOnly()) {
+            // Can only look: nothing of mine goes into my copy of the shared state (the server would
+            // drop it and my copy would differ from the room's). Every change this page makes — the
+            // document, the log, the canvas — is a call of this method; what the others do arrives
+            // as before: the provider applies it without it.
+            ydoc.transact = () => undefined;
+        }
         const provider = new WebsocketProvider(wsUrl(), id, ydoc, { params: { token: session.token }, maxBackoffTime: 8000 });
         const undo = new Y.UndoManager(M.undoScope(ydoc), { trackedOrigins: new Set([LOCAL]), captureTimeout: 1000 });
         const c = {
@@ -228,7 +283,7 @@ export async function startCollab(host, config) {
         };
 
         provider.awareness.setLocalState({
-            user: { id: session.user.id, name: session.user.name, color: session.user.color },
+            user: Object.assign({ id: session.user.id, name: session.user.name, color: session.user.color }, readOnly() ? { role: "read" } : {}),
             sel: [],
             view: host.state.view,
             at: Date.now(),
@@ -296,7 +351,7 @@ export async function startCollab(host, config) {
                 c.ready = true;
                 c.readyAt = Date.now();
                 // Before the first render: the nodes go where the others have them.
-                if (host.getCanvas()) host.getCanvas().setShared(canvasAdapter(c));
+                if (host.getCanvas()) host.getCanvas().setShared(lookOnly(canvasAdapter(c)));
                 const p = M.parts(ydoc);
                 c.title = p.info.get("title") || id;
                 c.base = M.project(ydoc);
@@ -308,6 +363,7 @@ export async function startCollab(host, config) {
                 if (config.server) url.searchParams.set("server", config.server);
                 history.replaceState(null, "", url);
                 status = "connected";
+                lockSource();
                 emit("status", status);
                 emit("doc", c);
                 emit("log");
@@ -321,6 +377,7 @@ export async function startCollab(host, config) {
     function afterLocalApply(doc, info) {
         const c = current;
         if (!c || !c.ready) return;
+        if (readOnly()) { refuseEdit(); return; } // never reached through app.applyText, which asks canEdit() first
         const next = decompose(doc, c.base);
         if (sameJson(compose(next), compose(c.base))) return;
         c.lastWhat = info.reason || (info.tool ? `🤖 ${info.tool}` : "an edit");
@@ -389,6 +446,13 @@ export async function startCollab(host, config) {
         const c = current;
         if (!c || !c.ready) return;
         if (c.pendingRemote && !host.isEditorDirty()) schedulePull("remote");
+        if (readOnly()) {
+            // Text that got in some other way than typing (the editor itself is locked): put it back.
+            lockSource();
+            clearTimeout(c.refuseTimer);
+            c.refuseTimer = setTimeout(() => { if (current === c && host.isEditorDirty()) refuseEdit(); }, 250);
+            return;
+        }
         updateTyping();
     });
 
@@ -468,6 +532,17 @@ export async function startCollab(host, config) {
             addStroke: live(s => c.ydoc.transact(() => ink.push([Object.assign({}, s, { by: session.user.name })]), CANVAS)),
             // Several at once (a workspace file was imported): one change for the others.
             addStrokes: live(list => c.ydoc.transact(() => ink.push(list.map(s => Object.assign({}, s, { by: session.user.name }))), CANVAS)),
+            // Undo on the canvas (js/canvas-undo.js) puts items back as they were: [{ s: the item, with who made it, prev: the id
+            // of the item that was before it, or null }]. Each goes after that item, or at the end when it is gone; never twice.
+            restoreStrokes: live(list => c.ydoc.transact(() => {
+                list.forEach(e => {
+                    const all = ink.toArray();
+                    if (!e || !e.s || all.some(s => s && s.id === e.s.id)) return;
+                    let at = e.prev === null ? 0 : all.length;
+                    if (e.prev !== null) for (let i = all.length - 1; i >= 0; i--) if (all[i] && all[i].id === e.prev) { at = i + 1; break; }
+                    ink.insert(at, [Object.assign({}, e.s, { by: e.s.by || session.user.name })]);
+                });
+            }, CANVAS)),
             // The saved views of the room, as they are stored: js/canvas-views.js checks each before it is used.
             // One entry for each name, whatever its capitals: saving a name again replaces it for everyone.
             views: () => { const out = []; views.forEach(v => { if (v && typeof v === "object") out.push(v); }); return out; },
@@ -625,6 +700,7 @@ export async function startCollab(host, config) {
     function revertEntry(entry) {
         const c = current;
         if (!c) return false;
+        if (readOnly()) return refuseEdit();
         if (host.isEditorDirty()) { host.notify("Apply or discard your edit in the source first.", "warning"); return false; }
         if ((entry.nodes || []).some(n => (n.before && n.before.truncated) || (n.after && n.after.truncated))) {
             host.notify("This change is too large to revert from the log; restore a version instead.", "warning");
@@ -666,6 +742,7 @@ export async function startCollab(host, config) {
     async function restoreVersion(v) {
         const c = current;
         if (!c) return false;
+        if (readOnly()) return refuseEdit();
         if (host.isEditorDirty()) { host.notify("Apply or discard your edit in the source first.", "warning"); return false; }
         const full = v.doc ? v : (await api("GET", `docs/${c.id}/versions/${encodeURIComponent(v.id)}`)).version;
         return host.applyLocal(serialize(full.doc), { via: "restore", reason: `Restored version “${full.label}” (${new Date(full.at).toLocaleString()})` });
@@ -682,6 +759,8 @@ export async function startCollab(host, config) {
 
     let pendingLoadChoice = null;
     async function requestLoad(text, name, opts) {
+        // Can only look: neither a new room nor another document in this one.
+        if (readOnly()) return refuseEdit();
         let parsed;
         try { parsed = JSON.parse(text); } catch (err) { host.notify(`Not valid JSON: ${err.message}`, "error"); return false; }
         // A choice made beforehand (📄 → "A file") applies to the next file only, if it comes soon.
@@ -794,7 +873,11 @@ export async function startCollab(host, config) {
             if (invite) u.searchParams.set("invite", invite);
             return u.href;
         },
-        guestInvite: (id, hours) => api("POST", `docs/${encodeURIComponent(id)}/invites`, { hours }),
+        /** role "read": the guest can look, not edit (the server signs it into the invitation and enforces it). */
+        guestInvite: (id, hours, role) => api("POST", `docs/${encodeURIComponent(id)}/invites`, Object.assign({ hours }, role === "read" ? { role: "read" } : {})),
+        isReadOnly: readOnly,
+        readOnlyText: READ_ONLY_TEXT,
+        refuseEdit,
         invitePeople: (id, to) => api("POST", `docs/${encodeURIComponent(id)}/invite`, { to }),
         isGuest: () => Boolean(session && session.user && session.user.scope),
         remote: () => (config.server ? new URL(config.server).host : null),
@@ -830,6 +913,9 @@ export async function startCollab(host, config) {
 
     host.setCollab({
         afterLocalApply,
+        /** False for someone who can only look: app.applyText / app.mutate refuse before anything changes. */
+        canEdit: () => !readOnly(),
+        refuseEdit,
         afterRender: () => { if (current && current.ready) applyMarks(); },
         requestLoad,
         ctrl,

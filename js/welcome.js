@@ -419,6 +419,7 @@ function createWelcome(app, deps) {
             agentRow("Follow the agent", "Show what an AI agent's calls do as they happen (a second or two slower)", "follow");
             agentRow("Quick agent", "With Follow the agent on: nothing opens and nothing is typed, calls run at full speed and only the graph shows what changed", "quick");
             agentRow("Let agents edit the document", "Off: agents can only read, search, query and validate", "allowEdits");
+            agentRow("Agents propose, I approve", "An agent's edit waits for your Accept or Reject on a card on the graph (no answer in 2 minutes: rejected). Reading, searching and the canvas tools are not held", "propose");
         }
         heading("General");
         row("Show this page when the editor opens", "The welcome page; 🏠 next to the title brings it back at any time", wantsStart(), on => { try { localStorage.setItem(START_KEY, on ? "1" : "0"); } catch (_) { /* ignore */ } }, false, wantsStart);

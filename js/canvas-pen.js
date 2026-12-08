@@ -283,7 +283,7 @@ function createCanvasPen(core) {
     /** Take the drawings and the texts of this view away. Regions and pictures stay: each has its own "remove". */
     function clearDrawings() {
         const ids = drawingsAndTexts().map(s => s.id);
-        if (ids.length) core.dropItems(ids);
+        if (ids.length) core.undo.grouped(`clear drawings and text (${ids.length})`, () => core.dropItems(ids));
         redraw();
         return ids.length;
     }
@@ -298,7 +298,7 @@ function createCanvasPen(core) {
         ink.setPointerCapture(e.pointerId);
         if (core.tool === "pen") drawing = { pts: [p.x, p.y] };
         else if (core.tool === "lasso") drawing = { pts: [p.x, p.y], lasso: true };
-        else if (core.tool === "eraser") { erasing = true; eraseAt(p.x, p.y); }
+        else if (core.tool === "eraser") { erasing = true; core.undo.begin(); eraseAt(p.x, p.y); }      // one stroke of the eraser is one step to undo
         e.preventDefault();
     });
     ink.addEventListener("pointermove", e => {
@@ -318,6 +318,7 @@ function createCanvasPen(core) {
             redraw();
             if (g.length >= 6) selectNodes(nodesInside(g), "the line you drew");
         } else if (drawing) { const pts = drawing.pts; drawing = null; addStroke(pts); }
+        if (erasing) core.undo.end();
         erasing = false;
     };
     ink.addEventListener("pointerup", endStroke);
@@ -370,6 +371,7 @@ function createCanvasPen(core) {
     /** Drop the line that is being drawn (the tool changed). */
     function cancelStroke() {
         drawing = null;
+        if (erasing) core.undo.end();
         erasing = false;
     }
 

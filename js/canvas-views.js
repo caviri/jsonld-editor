@@ -217,7 +217,10 @@ function createCanvasViews(core) {
             saveSettings();
             core.links.applyEdgeLook();
             let placed = 0;
-            graph.forEachNode(id => { if (!own(entry.pos, id)) return; const p = entry.pos[id]; graph.setNodeAttribute(id, "x", p[0]); graph.setNodeAttribute(id, "y", p[1]); placed += 1; });
+            // The places are one step to undo (js/canvas-undo.js); the link style and the zoom are not part of it.
+            core.undo.positions(`saved view “${entry.name.slice(0, 24)}”`, () => {
+                graph.forEachNode(id => { if (!own(entry.pos, id)) return; const p = entry.pos[id]; graph.setNodeAttribute(id, "x", p[0]); graph.setNodeAttribute(id, "y", p[1]); placed += 1; });
+            });
             if (entry.camera) sigma.getCamera().animate(entry.camera, { duration: 350 });
             // Mine: in a room the others get these places, alone they are the ones kept.
             core.sharing.layoutIsMine();
@@ -519,15 +522,17 @@ function createCanvasViews(core) {
             ids.add(s.id);
             add.push(s);
         });
+        // The items and the places that come from the file are one step to undo (js/canvas-undo.js).
+        core.undo.begin("import a workspace");
         if (add.length) {
-            if (room && core.shared.addStrokes) core.shared.addStrokes(add); else add.forEach(s => core.addItem(s));
+            if (room && core.shared.addStrokes) { core.shared.addStrokes(add); core.undo.added(add); } else add.forEach(s => core.addItem(s));
             res.items = add.length;
         }
 
         // The places of the nodes: the graph view on screen moves now, the other one is kept for when it is shown.
         const filePlaces = cleanAllPlaces(data.positions);
         const moved = [];
-        Object.keys(filePlaces).forEach(v => {
+        core.undo.positions(null, () => Object.keys(filePlaces).forEach(v => {
             const p = filePlaces[v];
             if (v === view()) {
                 graph.forEachNode(id => { if (!own(p, id)) return; graph.setNodeAttribute(id, "x", p[id][0]); graph.setNodeAttribute(id, "y", p[id][1]); moved.push(id); });
@@ -537,7 +542,8 @@ function createCanvasViews(core) {
                 places[v] = Object.assign(own(places, v) ? places[v] : {}, p);
                 touch();
             }
-        });
+        }));
+        core.undo.end();
         if (moved.length) {
             if (ui.stopLayout) ui.stopLayout();
             core.sharing.layoutIsMine();

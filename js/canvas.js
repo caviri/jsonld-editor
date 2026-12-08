@@ -39,6 +39,7 @@
      js/canvas-regions.js   core.regions   named regions, arranging nodes inside a shape
      js/canvas-agent.js     core.agent     the agent's cursor, marks and chip
      js/canvas-sharing.js   core.sharing   node places for everyone, everyone's mouse, cast my view
+     js/canvas-undo.js      core.undo      undo and redo of what this person did on the canvas
 
    A part may take the constants, DOM nodes and functions of `core` apart once
    (`const { graph, toView } = core`). What changes — core.shared, core.tool,
@@ -119,16 +120,15 @@ function createCanvasTools(deps) {
 
     /** Keep a new item. */
     function addItem(s) {
-        if (core.shared) { core.shared.addStroke(s); return; }
-        strokes().push(s);
-        core.views.touch();
+        if (core.shared) core.shared.addStroke(s); else { strokes().push(s); core.views.touch(); }
+        if (core.undo) core.undo.added([s]);            // a step that can be undone (js/canvas-undo.js)
     }
 
     /** Take the items with these ids away. */
     function dropItems(ids) {
-        if (core.shared) { core.shared.removeStrokes(ids); return; }
-        localStrokes = strokes().filter(s => !ids.includes(s.id));
-        core.views.touch();
+        const gone = core.undo ? core.undo.entries(ids) : null;      // as they were, for undo
+        if (core.shared) core.shared.removeStrokes(ids); else { localStrokes = strokes().filter(s => !ids.includes(s.id)); core.views.touch(); }
+        if (gone) core.undo.removed(gone);
     }
 
     function removeItem(id) {
@@ -196,6 +196,7 @@ function createCanvasTools(deps) {
     core.regions = createCanvasRegions(core);
     core.agent = createCanvasAgent(core);
     core.sharing = createCanvasSharing(core);
+    core.undo = createCanvasUndo(core);
 
     // ── The grid behind the graph: thin lines that move and zoom with it ──
 
@@ -383,6 +384,11 @@ function createCanvasTools(deps) {
 
     function setTool(next) {
         if (!TOOLS.some(t => t[0] === next)) return;
+        // Someone who can only look does not pick up the pen: the room would drop what they draw.
+        if (core.shared && core.shared.readOnly && (next === "pen" || next === "eraser" || next === "text")) {
+            notify("You can look, not edit: drawing and writing on the canvas are for the editors of this room.", "info");
+            next = "select";
+        }
         core.tool = next;
         core.pen.cancelStroke();
         ui.setDragMode(core.tool === "move");
@@ -444,7 +450,9 @@ function createCanvasTools(deps) {
             // The same item at its new place (for everyone, in a room).
             const next = Object.assign({}, m.item, { x: round(m.item.x), y: round(m.item.y) });
             delete next.by;
+            const before = core.undo.entry(m.item.id);                  // for undo: the move is one step
             if (core.shared) { core.shared.removeStrokes([m.item.id]); core.shared.addStroke(next); } else { const i = localStrokes.findIndex(s => s.id === m.item.id); if (i >= 0) localStrokes[i] = next; core.views.touch(); }
+            core.undo.moved(before, core.undo.entry(m.item.id));
             tick("drop");
         }
         moving = null;
@@ -584,6 +592,16 @@ function createCanvasTools(deps) {
             item("🧽", "Remove it from the canvas", () => removeItem(media.id));
         }
         section("Canvas");
+        {
+            // Undo and redo of the canvas (not of the document: that is Ctrl+Z in the source editor).
+            const h = core.undo.hints();
+            const u = item("↶", h.undo, () => core.undo.act("undo"), { hint: `Ctrl+Z on the graph. ${h.note}` });
+            const r = item("↷", h.redo, () => core.undo.act("redo"), { hint: `Ctrl+Shift+Z or Ctrl+Y on the graph. ${h.note}` });
+            u.disabled = !h.canUndo;
+            r.disabled = !h.canRedo;
+            u.dataset.canvasUndo = "undo";
+            r.dataset.canvasUndo = "redo";
+        }
         item("🖼️", "Picture or video here…", () => core.media.askMedia(p.x, p.y), { hint: "A link or a file: image, GIF or video. It stays with the graph" });
         if (mine) {
             item("🗑", core.shared ? "Clear drawings and text (for everyone)" : "Clear drawings and text", b => {
@@ -667,6 +685,14 @@ function createCanvasTools(deps) {
         highlights: () => highlights.slice(),
         castView: core.sharing.castView,
         clearDrawings: core.pen.clearDrawings,
+        /**
+         * Undo and redo of what this person (or their agent) did on the canvas: items added, removed or moved, nodes
+         * dragged, and layouts, gathered regions, shapes and saved views as one step each. Not the document's undo.
+         * undo() / redo() return the label of the step, or null; history() the labels, the next one first.
+         */
+        undo: core.undo.undo,
+        redo: core.undo.redo,
+        history: core.undo.history,
         drawings: () => strokes().filter(s => s.v === view()).length,
         /** Drawings and texts of the current view, as stored (graph coordinates). */
         items: () => strokes().filter(s => s.v === view()).map(s => Object.assign({}, s)),
@@ -688,13 +714,14 @@ function createCanvasTools(deps) {
             redraw();
             if (key === "sound" && value) { tick("pick"); setTimeout(() => tick("drop"), 260); }
         },
-        afterRender: core.sharing.afterRender,
-        onDiagram: () => { closeMenu(); core.sharing.placeCursors(); redraw(); },
+        afterRender(opts) { core.undo.noteRender(); core.sharing.afterRender(opts); },
+        onDiagram: () => { closeMenu(); core.sharing.placeCursors(); core.undo.refresh(); redraw(); },
         /** The shared session's adapter (collab/client.js), or null when it ends. */
         setShared(adapter) {
             // What was waiting to be kept in this browser is written before the room takes over.
             core.views.flush();
             core.shared = adapter || null;
+            core.undo.reset();                 // the steps were those of the canvas before
             core.sharing.resetCast();
             if (core.shared && !penColorChosen) core.penColor = core.shared.user().color || core.penColor;
             core.sharing.placeCursors();

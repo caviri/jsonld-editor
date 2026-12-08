@@ -20,6 +20,11 @@ function createCanvasRegions(core) {
      * nearest the middle. Returns how many were placed.
      */
     function arrangeInPolygon(ids, poly) {
+        // One step to undo (js/canvas-undo.js).
+        return core.undo.positions(ops => `arrange ${ops[0].moves.length} node${ops[0].moves.length === 1 ? "" : "s"} in a shape`, () => arrangeNow(ids, poly));
+    }
+
+    function arrangeNow(ids, poly) {
         const members = [...new Set(ids || [])].filter(id => graph.hasNode(id));
         if (!members.length || !poly || poly.length < 6) return 0;
         let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity; let cx = 0; let cy = 0;
@@ -110,7 +115,12 @@ function createCanvasRegions(core) {
     }
 
     /** Shade a part of the canvas around these nodes; gather pulls them together first. Returns the region's id. */
-    function addRegion({ label, ids, colour, gather }) {
+    function addRegion(spec) {
+        // Gathering the nodes and shading the region are one step to undo (js/canvas-undo.js).
+        return core.undo.positions(ops => `${ops[0].k === "pos" ? `gather ${ops[0].moves.length} nodes into` : "add"} region “${String((spec && spec.label) || "Region").trim().slice(0, 24)}”`, () => regionNow(spec || {}));
+    }
+
+    function regionNow({ label, ids, colour, gather }) {
         const members = [...new Set(ids || [])].filter(id => graph.hasNode(id)).slice(0, 400);
         if (!members.length || strokes().length >= MAX_STROKES) return null;
         if (gather && members.length > 1) {

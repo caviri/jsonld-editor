@@ -387,12 +387,23 @@
         return out;
     }
 
+    /** False for someone who can only look in a shared room (a read-only guest link, collab/client.js). */
+    function canEdit() {
+        return !(collab && collab.canEdit && !collab.canEdit());
+    }
+    /** Their edit is not made: one notice, and their text goes back to the room's. */
+    function refuseEdit() {
+        if (collab && collab.refuseEdit) collab.refuseEdit();
+        return false;
+    }
+
     /**
      * Parse and render the given text. Returns false (and reports) on invalid JSON.
      * opts: fresh (new document), quiet, remote (a change from the others: not
      * pushed back), via / reason (how and why, for the shared history).
      */
     function applyText(text, opts = {}) {
+        if (!opts.remote && !canEdit()) return refuseEdit();
         let doc;
         try {
             doc = JSON.parse(text);
@@ -523,6 +534,7 @@
      * to cancel). The document is re-serialised; Ctrl+Z in the editor undoes it.
      */
     function mutate(fn, opts = {}) {
+        if (!canEdit()) return refuseEdit();
         const turtle = editor.getFormat() === "ttl";
         const text = turtle ? state.text : editor.getJsonldText();
         let parsed;
@@ -1262,6 +1274,7 @@
         getCanvas: () => canvas,
         isDiagram: () => Boolean(diagram && diagram.isActive()),
         withActor,
+        canEdit,
         isCollab: () => Boolean(collab),
         getCollab: () => collab,
     };

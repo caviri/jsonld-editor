@@ -1,0 +1,118 @@
+/* ==============================================
+   JSON-LD Explorer — permissions
+   ==============================================
+   "You can look, not edit" (a read-only guest of a shared room: collab/client.js,
+   collab/ui.js) and the card of "Agents propose, I approve" (js/webmcp.js).
+*/
+
+/* ── Can only look ── */
+
+.collab-role-badge {
+    flex: 0 1 auto;
+    min-width: 0;
+    padding: 3px 9px;
+    border: 1px solid var(--warning-border, #f59e0b);
+    border-radius: 999px;
+    background: var(--warning-bg, #fef3c7);
+    color: var(--warning-text, #92400e);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.3;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: help;
+}
+.collab-role-badge[hidden] { display: none; }
+/* The bar is narrow: the badge takes a line of its own under the status, in full. */
+body.collab-read-only .collab-bar { flex-wrap: wrap; }
+body.collab-read-only .collab-role-badge { order: 10; flex: 1 0 100%; text-align: center; }
+
+/* In the people lists: who can only look. */
+.collab-role-chip { margin-left: 6px; white-space: nowrap; }
+.collab-avatar.looks { outline: 2px dashed var(--text-secondary, #64748b); outline-offset: 1px; }
+
+/* The source takes no typing: say so where the hand is. */
+body.collab-read-only #jsonld-editor-wrapper .CodeMirror-lines { cursor: default; }
+body.collab-read-only #jsonld-editor-wrapper .CodeMirror-cursor { border-left-style: dotted; }
+body.collab-read-only #jsonld-apply-btn,
+body.collab-read-only #jsonld-format-btn,
+body.collab-read-only #jsonld-autoapply-btn {
+    opacity: 0.45;
+    pointer-events: none;
+}
+
+/* The invite dialog: what the guest may do. */
+.collab-invite-role { flex: 0 0 auto; width: auto; }
+.collab-invite-role-note { margin: 6px 0 8px; font-size: 12px; line-height: 1.45; }
+
+/* ── Agents propose, I approve ── */
+
+.agent-proposal {
+    position: absolute;
+    top: 56px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 60;
+    width: min(460px, calc(100% - 32px));
+    max-height: calc(100% - 80px);
+    overflow: auto;
+    padding: 12px 14px;
+    border: 1px solid #6366f1;
+    border-radius: 12px;
+    background: var(--bg-surface, #fff);
+    color: var(--text-primary, #1e293b);
+    box-shadow: 0 10px 32px rgba(0, 0, 0, 0.24);
+    font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+/* Not inside the graph (the page has none): still on screen. */
+body > .agent-proposal { position: fixed; top: 72px; z-index: 1600; }
+
+.agent-proposal-head { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: baseline; }
+.agent-proposal-who { font-weight: 600; color: #4f46e5; }
+.agent-proposal-title { overflow-wrap: anywhere; }
+.agent-proposal-summary { margin-top: 4px; color: var(--text-secondary, #475569); overflow-wrap: anywhere; }
+
+.agent-proposal-list { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-top: 8px; }
+.agent-proposal-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-secondary, #64748b); margin-right: 2px; }
+.agent-proposal-name {
+    max-width: 100%;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--bg-hover, #f1f5f9);
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.agent-proposal-list.added .agent-proposal-label { color: var(--success-text, #15803d); }
+.agent-proposal-list.added .agent-proposal-name { background: var(--success-bg, #dcfce7); color: var(--success-text, #166534); }
+.agent-proposal-list.changed .agent-proposal-label { color: var(--warning-text, #92400e); }
+.agent-proposal-list.changed .agent-proposal-name { background: var(--warning-bg, #fef3c7); color: var(--warning-text, #92400e); }
+.agent-proposal-list.removed .agent-proposal-label { color: var(--error-text, #b91c1c); }
+.agent-proposal-list.removed .agent-proposal-name { background: var(--error-bg, #fee2e2); color: var(--error-text, #991b1b); text-decoration: line-through; }
+
+.agent-proposal-input { margin-top: 8px; font-size: 12px; }
+.agent-proposal-input summary { cursor: pointer; color: var(--text-secondary, #64748b); }
+.agent-proposal-input pre {
+    margin: 4px 0 0;
+    padding: 6px 8px;
+    max-height: 110px;
+    overflow: auto;
+    border-radius: 6px;
+    background: var(--bg-hover, #f1f5f9);
+    font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.agent-proposal-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.agent-proposal-all { margin-left: auto; }
+.agent-proposal-foot { display: flex; justify-content: space-between; gap: 8px; margin-top: 6px; font-size: 11px; color: var(--text-secondary, #64748b); }
+.agent-proposal-more[hidden] { display: none; }
+
+@media (max-width: 760px) {
+    .agent-proposal { top: 8px; width: calc(100% - 16px); }
+    .agent-proposal-all { margin-left: 0; }
+    .collab-role-badge { font-size: 10px; padding: 2px 6px; }
+}

@@ -23,7 +23,7 @@ Source and documentation: <https://github.com/caviri/jsonld-editor>
 
 | Name | Kind | What it does |
 | --- | --- | --- |
-| `EDITOR_PASSWORD` | secret | The password people enter to join. Changing it signs everyone out and ends every guest link. |
+| `EDITOR_PASSWORD` | secret | The password people enter to join. Changing it signs everyone out and ends every guest link (those that can edit and those that can only look). |
 | `SERVE_APP` | variable | `false`: relay only. |
 | `ALLOW_ORIGINS` | variable | The sites whose pages may connect, e.g. `https://caviri.github.io`. |
 | `EDITOR_URL` | variable | The static editor this Space's page links to. |

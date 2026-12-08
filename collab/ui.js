@@ -116,11 +116,13 @@ export function createCollabUI(ctrl, host) {
 
     // ── Sign-in ──
 
-    function showLogin({ title, auth, invited, server, error, last }) {
+    function showLogin({ title, auth, invited, invitedToLook, server, error, last }) {
         return modal((box, close) => {
             const form = el("form", "collab-login");
             form.appendChild(el("h2", "", title || "JSON-LD Explorer"));
-            form.appendChild(el("p", "modal-subtitle", invited
+            form.appendChild(el("p", "modal-subtitle", invitedToLook
+                ? "You were invited to look at a room: you see everything as it happens, and cannot change it. Choose the name the others will see."
+                : invited
                 ? "You were invited to edit a room. Choose the name the others will see next to your changes."
                 : "Shared editing session. Choose the name the others will see next to your changes."));
             if (server) form.appendChild(el("p", "collab-server-line", `Server: ${server}`));
@@ -363,12 +365,26 @@ export function createCollabUI(ctrl, host) {
     }
 
     let barStatus = null;
+    let barRole = null;
     let barPeople = null;
+
+    /** Can this person only look? What they say of themselves (presence), or what the server said of them (the rooms list). */
+    function onlyLooks(user) {
+        if (!user) return false;
+        if (user.role === "read" || user.readOnly) return true;
+        const d = ctrl.doc();
+        const room = roomsCache && d ? roomsCache.docs.find(x => x.id === d.id) : null;
+        return Boolean(room && (room.online || []).some(u => u.id === user.id && u.readOnly));
+    }
     let menu = null;
 
     function buildBar() {
         barStatus = button("", "collab-status", () => openTeam("people"));
         bar.appendChild(barStatus);
+        barRole = el("span", "collab-role-badge", "👁 You can look, not edit");
+        barRole.id = "collab-role-badge";
+        barRole.hidden = true;
+        bar.appendChild(barRole);
         barPeople = el("div", "collab-people");
         bar.appendChild(barPeople);
         bar.appendChild(button("👥", "collab-icon-btn", () => openTeam("activity"), "Team: activity, versions, people"));
@@ -392,15 +408,17 @@ export function createCollabUI(ctrl, host) {
             b.addEventListener("click", () => { menu.classList.remove("open"); fn(); });
             menu.appendChild(b);
         };
-        item("Invite people…", "the ones online, a link, or a guest link", () => inviteDialog(ctrl.doc()));
+        const looks = ctrl.isReadOnly();
+        item("Invite people…", looks ? "a link to this room" : "the ones online, a link, or a guest link", () => inviteDialog(ctrl.doc()));
         if (!ctrl.isGuest()) item("New room…", "a new shared document, then invite people", newRoomDialog);
         if (host.getCanvas()) item("Cast my view…", "the others see the graph as you do", () => host.getCanvas().castView());
-        item("Save a version…", "a named snapshot everyone can restore", saveVersionDialog);
-        item("Rename document…", ctrl.doc() ? ctrl.doc().title : "", async () => {
+        // Someone who can only look gets no entry for what would change the room.
+        if (!looks) item("Save a version…", "a named snapshot everyone can restore", saveVersionDialog);
+        if (!looks) item("Rename document…", ctrl.doc() ? ctrl.doc().title : "", async () => {
             const t = await askText("Rename the document", "Name", ctrl.doc() ? ctrl.doc().title : "");
             if (t) { try { await ctrl.renameDoc(t); } catch (err) { ctrl.notify(err.message, "error"); } }
         });
-        item("Undo my last change", "Ctrl+Z — only your own changes", () => ctrl.undo());
+        if (!looks) item("Undo my last change", "Ctrl+Z — only your own changes", () => ctrl.undo());
         item("Download the history", "every change as JSON", downloadHistory);
         item(`Sign out (${ctrl.user() ? ctrl.user().name : ""})`, "", () => ctrl.signOut());
         if (ctrl.remote()) item("Leave this server", `${ctrl.remote()} — edit alone again`, () => ctrl.leaveServer());
@@ -415,13 +433,15 @@ export function createCollabUI(ctrl, host) {
         barStatus.innerHTML = "";
         barStatus.appendChild(el("span", "collab-dot"));
         barStatus.appendChild(el("span", "", labels[st] || st));
+        barRole.hidden = !ctrl.isReadOnly();
+        barRole.title = ctrl.readOnlyText;
         barPeople.innerHTML = "";
         const seen = new Set();
         ctrl.others().sort((a, b) => (a.self ? -1 : b.self ? 1 : 0)).forEach(o => {
             if (seen.has(o.user.id)) return;
             seen.add(o.user.id);
-            const a = avatar(o.user, o.self ? "self" : o.typing ? "typing" : "");
-            a.title = o.self ? `${o.user.name} (you)` : `${o.user.name}${o.typing ? " — typing" : ""}${o.focus ? ` — on ${label(o.focus)}` : ""}\nClick: go to what they look at`;
+            const a = avatar(o.user, `${o.self ? "self" : o.typing ? "typing" : ""}${onlyLooks(o.user) ? " looks" : ""}`);
+            a.title = o.self ? `${o.user.name} (you${onlyLooks(o.user) ? ", can only look" : ""})` : `${o.user.name}${onlyLooks(o.user) ? " — can only look" : ""}${o.typing ? " — typing" : ""}${o.focus ? ` — on ${label(o.focus)}` : ""}\nClick: go to what they look at`;
             if (!o.self) { a.classList.add("clickable"); a.addEventListener("click", () => ctrl.jumpTo(o)); }
             barPeople.appendChild(a);
         });
@@ -457,7 +477,7 @@ export function createCollabUI(ctrl, host) {
             if (key !== roomsKey || !roomsCache) {
                 roomsCache = data;
                 roomsKey = key;
-                if (teamTab === "rooms") renderTeamIfVisible();
+                if (teamTab === "rooms" || teamTab === "people") renderTeamIfVisible();
             }
         } catch (err) {
             if (roomsError !== err.message) { roomsError = err.message; if (teamTab === "rooms") renderTeamIfVisible(); }
@@ -469,7 +489,7 @@ export function createCollabUI(ctrl, host) {
     function personChip(u, me) {
         const chip = el("span", "team-chip");
         chip.appendChild(avatar(u, "small"));
-        chip.appendChild(el("span", "", `${u.name}${me ? " (you)" : ""}${u.guest ? " · guest" : ""}`));
+        chip.appendChild(el("span", "", `${u.name}${me ? " (you)" : ""}${u.guest ? " · guest" : ""}${u.readOnly ? " · can only look" : ""}`));
         return chip;
     }
 
@@ -486,7 +506,7 @@ export function createCollabUI(ctrl, host) {
             : "Rooms"));
         const actions = el("div", "team-actions");
         if (!guest) actions.appendChild(button("＋ New room", "tool-btn primary", newRoomDialog, "A new shared document; you can invite people right after"));
-        if (current) actions.appendChild(button("Invite to this room", "tool-btn", () => inviteDialog(current), "Ask people who are online, or send a link"));
+        if (current) actions.appendChild(button("Invite to this room", "tool-btn", () => inviteDialog(current), ctrl.isReadOnly() ? "A link to this room" : "Ask people who are online, or send a link"));
         head.appendChild(actions);
         body.appendChild(head);
         if (roomsError) body.appendChild(el("div", "collab-error", roomsError));
@@ -522,7 +542,7 @@ export function createCollabUI(ctrl, host) {
             list.appendChild(row);
         });
         body.appendChild(list);
-        if (guest) body.appendChild(el("p", "muted team-note", "You joined with a guest link: it opens this room only."));
+        if (guest) body.appendChild(el("p", "muted team-note", ctrl.isReadOnly() ? "You joined with a read-only guest link: it opens this room only, and you can look, not edit." : "You joined with a guest link: it opens this room only."));
         refreshRooms();
     }
 
@@ -595,12 +615,14 @@ export function createCollabUI(ctrl, host) {
             box.classList.add("collab-invite-dialog");
             box.appendChild(el("h2", "", `Invite people to “${doc.title || doc.id}”`));
 
-            // 1. People who are editing another room right now.
-            box.appendChild(el("h3", "", "Online now"));
+            // 1. People who are editing another room right now (asking them is not for someone who can only look).
             const online = el("div", "team-people");
-            online.appendChild(el("p", "muted", "Looking who is online…"));
-            box.appendChild(online);
-            ctrl.listDocs().then(data => {
+            if (!ctrl.isReadOnly()) {
+                box.appendChild(el("h3", "", "Online now"));
+                online.appendChild(el("p", "muted", "Looking who is online…"));
+                box.appendChild(online);
+            }
+            if (!ctrl.isReadOnly()) ctrl.listDocs().then(data => {
                 online.innerHTML = "";
                 const here = new Set(((data.docs.find(d => d.id === doc.id) || {}).online || []).map(u => u.id));
                 const people = new Map();
@@ -641,8 +663,22 @@ export function createCollabUI(ctrl, host) {
             // 3. A guest link: no password, this room only, for a while.
             if (ctrl.config.auth && !ctrl.isGuest()) {
                 box.appendChild(el("h3", "", "A guest link, without the password"));
-                box.appendChild(el("p", "modal-subtitle", "Anyone who has this link can edit this room, and only this room, until it expires. They never learn the password. To end every guest link early, change the server's password."));
+                box.appendChild(el("p", "modal-subtitle", "Anyone who has this link can come into this room, and only this room, until it expires. They never learn the password. To end every guest link early, change the server's password."));
                 const row = el("div", "collab-link-row");
+                // What the guest may do: signed into the link by the server, which also enforces it.
+                const role = el("select", "wb-input collab-invite-role");
+                role.title = "What someone who opens the link may do";
+                [["edit", "Can edit"], ["read", "Can only look"]].forEach(([v, t]) => role.appendChild(new Option(t, v)));
+                role.value = "edit";
+                row.appendChild(role);
+                const roleNote = el("p", "muted collab-invite-role-note");
+                const sayRole = () => {
+                    roleNote.textContent = role.value === "read"
+                        ? "Can only look: they see the document, the canvas and everyone's changes as they happen, and cannot change anything in the room — not the document, not the drawings and notes, not where the nodes are, not the saved views, no versions. Their name, selection and mouse are shown to the others. The server enforces it."
+                        : "Can edit: the same as someone who signed in with the password, in this room only.";
+                };
+                role.addEventListener("change", sayRole);
+                sayRole();
                 const hours = el("select", "wb-input");
                 [[1, "Valid for 1 hour"], [24, "Valid for 1 day"], [168, "Valid for 7 days"], [720, "Valid for 30 days"]].forEach(([h, t]) => hours.appendChild(new Option(t, String(h))));
                 hours.value = "24";
@@ -651,15 +687,23 @@ export function createCollabUI(ctrl, host) {
                 const make = button("Create guest link", "wb-btn small", async () => {
                     make.disabled = true;
                     try {
-                        const r = await ctrl.guestInvite(doc.id, Number(hours.value));
+                        const wanted = role.value;
+                        const r = await ctrl.guestInvite(doc.id, Number(hours.value), wanted);
                         out.innerHTML = "";
-                        out.appendChild(linkRow(ctrl.inviteLink(doc.id, r.invite), "Guest link copied."));
-                        out.appendChild(el("div", "muted", `Expires ${new Date(r.expiresAt).toLocaleString()}.`));
+                        // A server from before roles answers without one: its link lets the guest edit.
+                        if (wanted === "read" && r.role !== "read") {
+                            out.appendChild(el("div", "collab-error", "This server is older than read-only guest links: it would have made a link that can edit, so none is shown. Update the server, or choose “Can edit”."));
+                        } else {
+                            out.dataset.role = r.role === "read" ? "read" : "edit";
+                            out.appendChild(linkRow(ctrl.inviteLink(doc.id, r.invite), "Guest link copied."));
+                            out.appendChild(el("div", "muted", `${r.role === "read" ? "Can only look" : "Can edit"} · expires ${new Date(r.expiresAt).toLocaleString()}.`));
+                        }
                     } catch (err) { ctrl.notify(err.message, "error"); }
                     make.disabled = false;
                 });
                 row.appendChild(make);
                 box.appendChild(row);
+                box.appendChild(roleNote);
                 box.appendChild(out);
             }
             const actions = el("div", "wb-actions");
@@ -815,7 +859,7 @@ export function createCollabUI(ctrl, host) {
         } else if (sel && ctrl.keyForIri(sel)) {
             controls.appendChild(button("Only the selected node", "tool-btn", () => { filters.node = ctrl.keyForIri(sel); renderTeam(); }));
         }
-        controls.appendChild(button("↶ Undo mine", "tool-btn", () => ctrl.undo(), "Undo your own last change (Ctrl+Z)"));
+        if (!ctrl.isReadOnly()) controls.appendChild(button("↶ Undo mine", "tool-btn", () => ctrl.undo(), "Undo your own last change (Ctrl+Z)"));
         controls.appendChild(button("Download", "tool-btn", downloadHistory, "The full history of this document as JSON"));
         body.appendChild(controls);
 
@@ -896,7 +940,7 @@ export function createCollabUI(ctrl, host) {
         const actions = el("div", "team-actions");
         const iris = (e.nodes || []).filter(n => n.op !== "-").map(n => ctrl.iriForKey(n.key)).filter(Boolean);
         if (iris.length) actions.appendChild(button("Select these nodes", "tool-btn", () => ctrl.selectIris(iris)));
-        if ((e.nodes || []).length || (e.context || []).length) {
+        if (((e.nodes || []).length || (e.context || []).length) && !ctrl.isReadOnly()) {
             actions.appendChild(button("Revert this change", "tool-btn", () => {
                 if (ctrl.revertEntry(e)) ctrl.notify("Reverted. The revert is in the log too.", "success");
             }, "Put these nodes (and prefixes) back as they were before this change. Later edits to the same nodes are undone too."));
@@ -917,7 +961,8 @@ export function createCollabUI(ctrl, host) {
 
     function renderVersions(body) {
         const bar = el("div", "tool-bar");
-        bar.appendChild(button("Save a version…", "tool-btn primary", saveVersionDialog));
+        const looks = ctrl.isReadOnly();
+        if (!looks) bar.appendChild(button("Save a version…", "tool-btn primary", saveVersionDialog));
         const hf = ctrl.config.hf;
         if (hf) {
             const s = el("span", "tool-summary");
@@ -929,7 +974,7 @@ export function createCollabUI(ctrl, host) {
             s.appendChild(a);
             s.appendChild(document.createTextNode(` every ${hf.minutes} min${hf.nodeFiles ? " (one file per node)" : ""}`));
             bar.appendChild(s);
-            bar.appendChild(button("Commit now", "tool-btn", async () => {
+            if (!looks) bar.appendChild(button("Commit now", "tool-btn", async () => {
                 try { const r = await ctrl.syncNow(); syncCache = r.hf; ctrl.notify(r.commit ? "Committed to the Hugging Face dataset." : "Nothing new to commit.", "success"); renderTeam(); } catch (err) { ctrl.notify(err.message, "error"); }
             }));
         } else {
@@ -967,7 +1012,7 @@ export function createCollabUI(ctrl, host) {
                         drawCompare(out, r);
                     } catch (err) { ctrl.notify(err.message, "error"); }
                 }, "What changed between this version and now"));
-                act.appendChild(button("Restore", "tool-btn", async () => {
+                if (!looks) act.appendChild(button("Restore", "tool-btn", async () => {
                     try { if (await ctrl.restoreVersion(v)) ctrl.notify(`Restored “${v.label}”. Undo with Ctrl+Z, or restore another version.`, "success"); } catch (err) { ctrl.notify(err.message, "error"); }
                 }, "Make the document as it was in this version (for everyone; logged)"));
                 act.appendChild(button("⬇", "tool-btn", async () => {
@@ -1003,6 +1048,8 @@ export function createCollabUI(ctrl, host) {
 
     function renderPeople(body) {
         const now = ctrl.others();
+        // The server knows who can only look (the rooms list): ask it when this list is shown.
+        refreshRooms();
         body.appendChild(el("div", "agents-detail-title", `Here now (${new Set(now.map(o => o.user.id)).size})`));
         const list = el("div", "team-people");
         now.forEach(o => {
@@ -1010,6 +1057,12 @@ export function createCollabUI(ctrl, host) {
             row.appendChild(avatar(o.user, o.self ? "self" : ""));
             const t = el("div", "team-person-main");
             t.appendChild(el("strong", "", `${o.user.name}${o.self ? " (you, this tab)" : ""}`));
+            if (onlyLooks(o.user)) {
+                row.dataset.role = "read";
+                const badge = el("span", "agents-badge read collab-role-chip", "👁 can only look");
+                badge.title = "Joined with a read-only guest link: sees everything, changes nothing in the room";
+                t.appendChild(badge);
+            }
             const what = [];
             if (o.typing) what.push("typing in the source");
             if (o.editing) what.push(`in the source at ${label(o.editing)}`);

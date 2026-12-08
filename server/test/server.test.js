@@ -6,6 +6,10 @@ import path from "node:path";
 import WebSocket from "ws";
 import * as Y from "yjs";
 import { WebsocketProvider } from "y-websocket";
+import * as syncProtocol from "y-protocols/sync";
+import * as awarenessProtocol from "y-protocols/awareness";
+import * as encoding from "lib0/encoding";
+import * as decoding from "lib0/decoding";
 import { startServer } from "../index.js";
 import { createModel, decompose } from "../../collab/model.js";
 
@@ -202,6 +206,241 @@ test("a guest link opens one room, without the password, until it expires", asyn
     await until(async () => (await call("GET", "/api/docs", null, a.token)).body.docs.find(d => d.id === room).online.some(u => u.name === "Gina" && u.guest));
     c.provider.destroy();
     c.doc.destroy();
+});
+
+/**
+ * A bare y-websocket client: it sends exactly the messages it is told to, whatever its role
+ * (a page that ignores what the editor's own code would refuse to do).
+ */
+async function rawClient(id, token) {
+    const ws = new WebSocket(`${base.replace("http", "ws")}/ws/${id}?token=${encodeURIComponent(token)}`);
+    ws.binaryType = "arraybuffer";
+    const doc = new Y.Doc();
+    const awareness = new awarenessProtocol.Awareness(doc);
+    const got = { step1: 0, step2: 0, update: 0, awareness: 0 };
+    ws.on("message", data => {
+        const decoder = decoding.createDecoder(new Uint8Array(data));
+        const type = decoding.readVarUint(decoder);
+        if (type === 0) {
+            const sub = decoder.arr[decoder.pos];
+            got[["step1", "step2", "update"][sub]] += 1;
+            const enc = encoding.createEncoder();
+            encoding.writeVarUint(enc, 0);
+            // Answers the server's step 1 with a step 2, as every client does.
+            syncProtocol.readSyncMessage(decoder, enc, doc, "server");
+            if (encoding.length(enc) > 1) ws.send(encoding.toUint8Array(enc));
+        } else if (type === 1) {
+            got.awareness += 1;
+            awarenessProtocol.applyAwarenessUpdate(awareness, decoding.readVarUint8Array(decoder), "server");
+        }
+    });
+    await new Promise((res, rej) => { ws.on("open", res); ws.on("error", rej); });
+    const sync = write => { const enc = encoding.createEncoder(); encoding.writeVarUint(enc, 0); write(enc); ws.send(encoding.toUint8Array(enc)); };
+    return {
+        ws, doc, awareness, got,
+        sendStep1: () => sync(enc => syncProtocol.writeSyncStep1(enc, doc)),
+        sendStep2: () => sync(enc => syncProtocol.writeSyncStep2(enc, doc)),
+        sendUpdate: update => sync(enc => syncProtocol.writeUpdate(enc, update)),
+        sendAwareness: (ids, from = awareness) => {
+            const enc = encoding.createEncoder();
+            encoding.writeVarUint(enc, 1);
+            encoding.writeVarUint8Array(enc, awarenessProtocol.encodeAwarenessUpdate(from, ids));
+            ws.send(encoding.toUint8Array(enc));
+        },
+        close: () => { ws.close(); awareness.destroy(); doc.destroy(); },
+    };
+}
+
+test("a read-only guest link: the role is in the signed invitation and the token, never taken from the browser", async () => {
+    const a = await login("Alice");
+    const room = (await call("POST", "/api/docs", { title: "Reading room", template: "ontology" }, a.token)).body.doc.id;
+    assert.equal((await call("POST", `/api/docs/${room}/invites`, { hours: 1, role: "admin" }, a.token)).status, 400);
+    const inv = await call("POST", `/api/docs/${room}/invites`, { hours: 1, role: "read" }, a.token);
+    assert.equal(inv.status, 201);
+    assert.equal(inv.body.role, "read");
+    assert.equal(app.auth.verifyInvite(inv.body.invite).role, "read");
+    // Without a role, and with "edit": an editor, as before.
+    const plain = await call("POST", `/api/docs/${room}/invites`, { hours: 1 }, a.token);
+    assert.equal(plain.body.role, "edit");
+    assert.equal(app.auth.verifyInvite(plain.body.invite).role, "edit");
+    assert.equal((await call("POST", `/api/docs/${room}/invites`, { hours: 1, role: "edit" }, a.token)).body.role, "edit");
+
+    // The browser asks to be an editor: the invitation decides.
+    const g = await call("POST", "/api/login", { name: "Rita", invite: inv.body.invite, role: "edit", scope: "main", user: { role: "edit" } });
+    assert.equal(g.status, 200);
+    assert.equal(g.body.user.role, "read");
+    assert.equal(g.body.user.scope, room);
+    const me = await call("GET", "/api/me", null, g.body.token);
+    assert.equal(me.body.user.role, "read");
+    assert.equal(me.body.user.scope, room);
+    // A token with the role edited out is not the signed one.
+    const [body, mac] = g.body.token.split(".");
+    const payload = JSON.parse(Buffer.from(body, "base64url").toString("utf8"));
+    assert.equal(payload.role, "read");
+    delete payload.role;
+    const forged = `${Buffer.from(JSON.stringify(payload)).toString("base64url")}.${mac}`;
+    assert.equal((await call("GET", "/api/me", null, forged)).status, 401);
+    // A role this server does not know gives no more than looking.
+    assert.equal(app.auth.verify(app.auth.sign({ id: "abcdef", name: "Odd", exp: Date.now() + 60000, scope: room, role: "owner" })).role, "read");
+
+    // An editor guest, and the people who signed in with the password, have no role to limit them.
+    const e = await call("POST", "/api/login", { name: "Eddie", invite: plain.body.invite });
+    assert.equal(e.body.user.role, undefined);
+    assert.equal(a.user.role, undefined);
+});
+
+test("a read-only guest is refused on every route that changes something", async () => {
+    const a = await login("Alice");
+    const room = "reading-room";
+    const inv = await call("POST", `/api/docs/${room}/invites`, { hours: 1, role: "read" }, a.token);
+    const t = (await call("POST", "/api/login", { name: "Rita", invite: inv.body.invite })).body.token;
+    const versionsBefore = (await call("GET", `/api/docs/${room}/versions`, null, a.token)).body.versions.length;
+    for (const [method, url, body] of [
+        ["POST", "/api/docs", { title: "Mine" }],
+        ["POST", "/api/docs", { title: "Mine", id: "mine", state: Buffer.from(Y.encodeStateAsUpdate(new Y.Doc())).toString("base64") }],
+        ["PATCH", `/api/docs/${room}`, { title: "Renamed" }],
+        ["DELETE", `/api/docs/${room}`],
+        ["POST", `/api/docs/${room}/invites`, { hours: 1 }],
+        ["POST", `/api/docs/${room}/invites`, { hours: 1, role: "edit" }],
+        ["POST", `/api/docs/${room}/invite`, { to: ["x"] }],
+        ["POST", `/api/docs/${room}/versions`, { label: "By a reader" }],
+        ["POST", "/api/sync"],
+        ["PUT", `/api/docs/${room}`, { title: "x" }],
+        ["PATCH", "/api/docs/main", { title: "Renamed" }],
+        ["DELETE", "/api/docs/main"],
+    ]) {
+        const r = await call(method, url, body, t);
+        assert.equal(r.status, 403, `${method} ${url}`);
+        assert.equal(r.body.ok, false);
+    }
+    // Nothing happened.
+    const docs = (await call("GET", "/api/docs", null, a.token)).body.docs;
+    assert.equal(docs.find(d => d.id === room).title, "Reading room");
+    assert.ok(!docs.some(d => d.id === "mine" || d.title === "Mine"));
+    assert.equal((await call("GET", `/api/docs/${room}/versions`, null, a.token)).body.versions.length, versionsBefore);
+    // Looking is allowed, in this room only.
+    for (const url of ["/api/docs", `/api/docs/${room}`, `/api/docs/${room}/jsonld`, `/api/docs/${room}/history`, `/api/docs/${room}/versions`]) {
+        assert.equal((await fetch(base + url, { headers: { Authorization: `Bearer ${t}` } })).status, 200, url);
+    }
+    assert.equal((await call("GET", "/api/docs/main", null, t)).status, 403);
+    // The same routes still work for a guest who can edit (as before roles existed).
+    const plain = await call("POST", `/api/docs/${room}/invites`, { hours: 1 }, a.token);
+    const et = (await call("POST", "/api/login", { name: "Eddie", invite: plain.body.invite })).body.token;
+    assert.equal((await call("POST", `/api/docs/${room}/versions`, { label: "By an editor guest" }, et)).status, 201);
+});
+
+test("the server drops document updates from a read-only connection; state, updates and presence still flow", async () => {
+    const a = await login("Alice");
+    const room = "reading-room";
+    const inv = await call("POST", `/api/docs/${room}/invites`, { hours: 1, role: "read" }, a.token);
+    const g = (await call("POST", "/api/login", { name: "Rita", invite: inv.body.invite })).body;
+    const ca = connect(room, a.token);
+    await ca.synced;
+    const serverDoc = (await app.rooms.get(room)).doc;
+    const text = d => JSON.stringify(M.toJson(d));
+    const state = d => Buffer.from(Y.encodeStateAsUpdate(d)).toString("base64");
+    const before = text(serverDoc);
+    const stateBefore = state(serverDoc);
+
+    const r = await rawClient(room, g.token);
+    // The room's state reaches the reader: the server answers sync step 1 with step 2.
+    r.sendStep1();
+    await until(() => r.got.step2 >= 1 && text(r.doc) === before);
+    assert.equal(M.toJson(r.doc)["@graph"].length, 3);
+
+    // The reader writes: the document, the log and the shared canvas, as an update message…
+    const updates = [];
+    r.doc.on("update", (u, origin) => { if (origin !== "server") updates.push(u); });
+    const baseR = M.project(r.doc);
+    const json = structuredClone(M.toJson(r.doc));
+    json["@graph"].push({ "@id": "ex:Smuggled", "@type": "owl:Class" });
+    M.commitLocal(r.doc, baseR, decompose(json, baseR), { user: g.user, via: "source", what: "should never arrive" });
+    r.doc.getArray("canvas-ink").push([{ id: "s1", pts: [[0, 0], [1, 1]] }]);
+    r.doc.getMap("canvas-pos").set("instances\nex:Project", [5, 5]);
+    r.doc.getMap("canvas-views").set("mine", { name: "Mine" });
+    assert.ok(updates.length >= 2);
+    updates.forEach(u => r.sendUpdate(u));
+    r.sendUpdate(Y.encodeStateAsUpdate(r.doc));
+    // …and as sync step 2 (what a client sends when it connects with changes of its own).
+    r.sendStep2();
+    // An editor's change made after them arrives everywhere: the dropped ones are not just late.
+    const baseA = M.project(ca.doc);
+    const ja = structuredClone(M.toJson(ca.doc));
+    ja["@graph"].push({ "@id": "ex:FromAlice", "@type": "owl:Class" });
+    M.commitLocal(ca.doc, baseA, decompose(ja, baseA), { user: a.user, via: "workbench", what: "Created ex:FromAlice" });
+    await until(() => M.toJson(serverDoc)["@graph"].some(n => n["@id"] === "ex:FromAlice"));
+    await until(() => M.toJson(r.doc)["@graph"].some(n => n["@id"] === "ex:FromAlice"), 4000);
+    await wait(300);
+    for (const [who, d] of [["server", serverDoc], ["Alice", ca.doc]]) {
+        assert.ok(!text(d).includes("Smuggled"), `${who}: the reader's node is not in the document`);
+        assert.equal(d.getArray("canvas-ink").length, 0, `${who}: no drawing`);
+        assert.equal(d.getMap("canvas-pos").size, 0, `${who}: no node place`);
+        assert.equal(d.getMap("canvas-views").size, 0, `${who}: no saved view`);
+        assert.ok(!M.parts(d).log.toArray().some(e => e.what === "should never arrive"), `${who}: no log entry`);
+    }
+    assert.equal(text(ca.doc), text(serverDoc));
+    assert.notEqual(state(serverDoc), stateBefore, "the editor's change is there");
+    const history = (await call("GET", `/api/docs/${room}/history`, null, a.token)).body.entries;
+    assert.ok(!history.some(e => e.user && e.user.name === "Rita"), "nothing is filed under the reader's name");
+    assert.ok(r.got.update >= 1, "the reader received the editor's update");
+
+    // Presence passes: the editor sees the reader's name and selection.
+    r.awareness.setLocalState({ user: { id: g.user.id, name: "Rita", color: "#123456" }, sel: ["ex:Project"] });
+    r.sendAwareness([r.doc.clientID]);
+    await until(() => { const s = ca.provider.awareness.getStates().get(r.doc.clientID); return s && s.user.name === "Rita" && s.sel[0] === "ex:Project"; });
+    // The reader is listed as read-only.
+    const online = (await call("GET", "/api/docs", null, a.token)).body.docs.find(d => d.id === room).online;
+    assert.equal(online.find(u => u.name === "Rita").readOnly, true);
+    assert.equal(online.find(u => u.name === "Alice").readOnly, false);
+    // …but only their own presence: a message about the editor's is dropped.
+    ca.provider.awareness.setLocalStateField("user", { id: a.user.id, name: "Alice", color: "#2563eb" });
+    await until(() => { const s = r.awareness.getStates().get(ca.doc.clientID); return s && s.user && s.user.name === "Alice"; });
+    const fake = new awarenessProtocol.Awareness(new Y.Doc());
+    fake.clientID = ca.doc.clientID;
+    fake.states.set(ca.doc.clientID, { user: { id: "x", name: "Not Alice", color: "#000000" } });
+    fake.meta.set(ca.doc.clientID, { clock: 1e6, lastUpdated: Date.now() });
+    r.sendAwareness([ca.doc.clientID], fake);
+    await wait(300);
+    assert.equal(ca.provider.awareness.getLocalState().user.name, "Alice");
+    assert.equal((await app.rooms.get(room)).awareness.getStates().get(ca.doc.clientID).user.name, "Alice");
+    fake.destroy();
+
+    // The editor's own page code (y-websocket's provider), signed in read-only: the same.
+    const cr = connect(room, g.token);
+    await cr.synced;
+    assert.equal(text(cr.doc), text(serverDoc));
+    cr.doc.getArray("canvas-ink").push([{ id: "s2", pts: [[0, 0]] }]);
+    const baseA2 = M.project(ca.doc);
+    const ja2 = structuredClone(M.toJson(ca.doc));
+    ja2["@graph"].push({ "@id": "ex:Second", "@type": "owl:Class" });
+    M.commitLocal(ca.doc, baseA2, decompose(ja2, baseA2), { user: a.user, via: "workbench", what: "Created ex:Second" });
+    await until(() => M.toJson(cr.doc)["@graph"].some(n => n["@id"] === "ex:Second"));
+    await wait(200);
+    assert.equal(serverDoc.getArray("canvas-ink").length, 0);
+    assert.equal(ca.doc.getArray("canvas-ink").length, 0);
+
+    // A guest who can edit, with a token from before roles (no role in it): still an editor.
+    const old = app.auth.sign({ exp: Date.now() + 60000, id: "oldguest1", name: "Olga", color: "#059669", scope: room });
+    assert.equal(app.auth.verify(old).role, undefined);
+    const oldInvite = app.auth.sign({ k: "inv", doc: room, exp: Date.now() + 60000, by: "Alice" });
+    const og = await call("POST", "/api/login", { name: "Olga", invite: oldInvite });
+    assert.equal(og.status, 200);
+    assert.equal(og.body.user.role, undefined);
+    for (const token of [old, og.body.token]) {
+        const o = await rawClient(room, token);
+        o.sendStep1();
+        await until(() => o.got.step2 >= 1);
+        const n = serverDoc.getArray("canvas-ink").length;
+        const ups = [];
+        o.doc.on("update", (u, origin) => { if (origin !== "server") ups.push(u); });
+        o.doc.getArray("canvas-ink").push([{ id: `old${n}`, pts: [[0, 0]] }]);
+        ups.forEach(u => o.sendUpdate(u));
+        await until(() => serverDoc.getArray("canvas-ink").length === n + 1 && ca.doc.getArray("canvas-ink").length === n + 1);
+        o.close();
+    }
+
+    r.close();
+    [ca, cr].forEach(c => { c.provider.destroy(); c.doc.destroy(); });
 });
 
 test("people online in another room get an invitation", async () => {

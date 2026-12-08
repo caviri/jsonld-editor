@@ -24,6 +24,15 @@ export function cleanName(name) {
         .slice(0, 40);
 }
 
+/**
+ * The role a signed payload gives: "edit" when it has none (every token and invitation
+ * made before roles existed), "read" for anything else that is not "edit" — an unknown
+ * role never gets more than looking.
+ */
+export function roleOf(value) {
+    return value === undefined || value === null || value === "edit" ? "edit" : "read";
+}
+
 export function createAuth(config) {
     const secret = createHash("sha256")
         .update(`jsonld-editor-session\n${config.sessionSecret}\n${config.password}`)
@@ -54,6 +63,8 @@ export function createAuth(config) {
             if (p.k) return null; // an invitation is not a session
             const user = { id: String(p.id || ""), name: cleanName(p.name) || "Someone", color: /^#[0-9a-f]{6}$/i.test(p.color || "") ? p.color : colorFor(p.name), exp: p.exp };
             if (p.scope) user.scope = String(p.scope); // a guest: this room only
+            const role = roleOf(p.role);               // absent (tokens from before roles): an editor
+            if (role === "read") user.role = role;
             return user;
         } catch (_) {
             return null;
@@ -82,14 +93,19 @@ export function createAuth(config) {
         if (attempts.size > 10000) attempts.clear();
     }
 
-    /** An invitation to one room, valid for `hours` (1 hour to 30 days). */
-    function createInvite({ doc, hours, by }) {
+    /**
+     * An invitation to one room, valid for `hours` (1 hour to 30 days).
+     * role "read": the guest can look, not edit. Anything else is an editor, as before roles existed.
+     */
+    function createInvite({ doc, hours, by, role }) {
         const h = Math.min(MAX_INVITE_HOURS, Math.max(1, Number(hours) || 24));
         const exp = Date.now() + h * 3600 * 1000;
-        return { token: sign({ k: "inv", doc, exp, by: cleanName(by) }), exp };
+        const payload = { k: "inv", doc, exp, by: cleanName(by) };
+        if (role === "read") payload.role = "read";
+        return { token: sign(payload), exp, role: payload.role || "edit" };
     }
 
-    /** { doc, exp, by } or null */
+    /** { doc, exp, by, role } or null */
     function verifyInvite(token) {
         if (typeof token !== "string" || token.length > 2048) return null;
         const dot = token.indexOf(".");
@@ -101,7 +117,7 @@ export function createAuth(config) {
         try {
             const p = JSON.parse(Buffer.from(body, "base64url").toString("utf8"));
             if (!p || p.k !== "inv" || typeof p.doc !== "string" || typeof p.exp !== "number" || p.exp < Date.now()) return null;
-            return { doc: p.doc, exp: p.exp, by: cleanName(p.by) };
+            return { doc: p.doc, exp: p.exp, by: cleanName(p.by), role: roleOf(p.role) };
         } catch (_) {
             return null;
         }
@@ -133,6 +149,8 @@ export function createAuth(config) {
             // A guest's access ends when the invitation does.
             user.scope = guest.doc;
             exp = guest.exp;
+            // The role comes from the signed invitation only: nothing the browser sends can change it.
+            if (guest.role === "read") user.role = "read";
         }
         return { token: sign(Object.assign({ exp }, user)), user: Object.assign({ exp }, user) };
     }

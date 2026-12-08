@@ -210,11 +210,35 @@ class Room {
             const enc = encoding.createEncoder();
             const type = decoding.readVarUint(decoder);
             if (type === MSG_SYNC) {
+                const conn = this.conns.get(ws);
+                if (!conn) return; // not (or no longer) in this room
                 encoding.writeVarUint(enc, MSG_SYNC);
-                syncProtocol.readSyncMessage(decoder, enc, this.doc, ws);
+                if (conn.user.role === "read") {
+                    // "Can only look": this connection may ask for the room's state (sync step 1,
+                    // answered with step 2) and nothing more. What would change the document —
+                    // sync step 2 and update, the two messages that carry Yjs updates — is not
+                    // applied, so it reaches neither the room nor the others. That covers the
+                    // whole Y.Doc: the JSON-LD, its log, and the shared canvas.
+                    const sub = decoding.readVarUint(decoder);
+                    if (sub !== syncProtocol.messageYjsSyncStep1) {
+                        // Step 2 is every client's answer to the server's step 1; an update is an
+                        // edit, which the editor's page does not send for someone who can only look.
+                        if (sub === syncProtocol.messageYjsUpdate) {
+                            if (!conn.dropped) console.warn(`[room ${this.id}] ${conn.user.name} can only look: edits from this connection are dropped`);
+                            conn.dropped = (conn.dropped || 0) + 1;
+                        }
+                        return;
+                    }
+                    syncProtocol.readSyncStep1(decoder, enc, this.doc);
+                } else syncProtocol.readSyncMessage(decoder, enc, this.doc, ws);
                 if (encoding.length(enc) > 1) this.send(ws, encoding.toUint8Array(enc));
             } else if (type === MSG_AWARENESS) {
-                awarenessProtocol.applyAwarenessUpdate(this.awareness, decoding.readVarUint8Array(decoder), ws);
+                const update = decoding.readVarUint8Array(decoder);
+                // Presence is not the document: someone who can only look still shows their name,
+                // selection and mouse. But only their own: not a word about anyone else's.
+                const conn = this.conns.get(ws);
+                if (conn && conn.user.role === "read" && !this.ownPresenceOnly(ws, update)) return;
+                awarenessProtocol.applyAwarenessUpdate(this.awareness, update, ws);
             } else if (type === MSG_QUERY_AWARENESS) {
                 encoding.writeVarUint(enc, MSG_AWARENESS);
                 encoding.writeVarUint8Array(enc, awarenessProtocol.encodeAwarenessUpdate(this.awareness, [...this.awareness.getStates().keys()]));
@@ -223,6 +247,19 @@ class Room {
         } catch (err) {
             console.error(`[room ${this.id}] bad message from ${this.conns.get(ws)?.user.name}: ${err.message}`);
         }
+    }
+
+    /** Does this awareness update speak only of clients that no other connection has? */
+    ownPresenceOnly(ws, update) {
+        const d = decoding.createDecoder(update);
+        const n = decoding.readVarUint(d);
+        for (let i = 0; i < n; i++) {
+            const clientId = decoding.readVarUint(d);
+            decoding.readVarUint(d);   // clock
+            decoding.readVarString(d); // state
+            for (const [other, c] of this.conns) if (other !== ws && c.clientIds.has(clientId)) return false;
+        }
+        return true;
     }
 
     leave(ws) {
@@ -257,7 +294,7 @@ class Room {
 
     online() {
         const seen = new Map();
-        this.conns.forEach(c => { if (!seen.has(c.user.id)) seen.set(c.user.id, { id: c.user.id, name: c.user.name, color: c.user.color, guest: Boolean(c.user.scope) }); });
+        this.conns.forEach(c => { if (!seen.has(c.user.id)) seen.set(c.user.id, { id: c.user.id, name: c.user.name, color: c.user.color, guest: Boolean(c.user.scope), readOnly: c.user.role === "read" }); });
         return [...seen.values()];
     }
 
