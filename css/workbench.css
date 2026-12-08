@@ -2546,3 +2546,104 @@ body.resizing-x .CodeMirror {
 }
 #cast-notice[hidden] { display: none; }
 .canvas-cast-modal { max-width: 460px; }
+
+/* ── Data & tools: the list of classes behind the "Classes" tab ── */
+.class-list { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px; align-content: flex-start; }
+.class-chip {
+    display: inline-flex;
+    gap: 6px;
+    align-items: center;
+    padding: 5px 10px;
+    border: 1px solid var(--border-default);
+    border-radius: 16px;
+    background: var(--bg-surface);
+    color: var(--text-primary, inherit);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+}
+.class-chip:hover { background: var(--bg-hover); border-color: var(--accent-border); }
+.class-chip-name { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ── A CONSTRUCT result shown in the graph view ── */
+#preview-notice {
+    position: absolute;
+    top: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 50;
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: center;
+    padding: 6px 10px;
+    border-radius: 8px;
+    font-size: 12px;
+    background: var(--bg-surface);
+    border: 1px solid var(--accent-border);
+    box-shadow: var(--shadow-md);
+    color: var(--text-heading);
+    max-width: calc(100% - 140px);
+}
+#preview-notice[hidden] { display: none; }
+
+/* ── SPARQL and SHACL as sections of the source editor ── */
+.sec-btn {
+    padding: 3px 9px;
+    border: 1px solid var(--border-default);
+    border-left: 0;
+    background: var(--bg-surface);
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: 11px;
+    cursor: pointer;
+}
+.sec-btn:last-child { border-radius: 0 6px 6px 0; }
+.fmt-switch .fmt-btn:nth-last-child(3) { border-radius: 0; }
+.sec-btn:hover { background: var(--bg-hover); }
+.sec-btn.active { background: var(--accent-bg); color: var(--text-heading); font-weight: 600; }
+#editor-section { position: relative; flex: 1; min-height: 0; }
+#editor-section[hidden] { display: none; }
+#jsonld-editor-panel.section-open #jsonld-editor-toolbar,
+#jsonld-editor-panel.section-open #jsonld-editor-status,
+#jsonld-editor-panel.section-open #jsonld-editor-container,
+#jsonld-editor-panel.section-open #jsonld-apply-btn,
+#jsonld-editor-panel.section-open #jsonld-download-btn { display: none; }
+/* The editor is narrow: the query on top, its results under it. */
+#editor-section .tool-root { flex-direction: column; }
+#editor-section .tool-pane-left { width: 100%; min-width: 0; flex: 0 0 46%; border-right: 0; border-bottom: 1px solid var(--border-default); }
+#editor-section .tool-results { flex: 1; min-height: 0; overflow: auto; }
+.rete-built { color: var(--text-secondary); font-size: 11px; }
+/* Same look as the format buttons they sit next to. */
+.fmt-switch .sec-btn { border: none; border-left: 1px solid var(--border-strong); border-radius: 0; font-weight: 600; padding: 4px 8px; }
+.fmt-switch .sec-btn.active { color: var(--accent-text); }
+
+/* The file buttons keep their label on one line; the row wraps instead. */
+#file-bar { flex-wrap: wrap; }
+#file-bar .file-btn { white-space: nowrap; }
+
+/* ── Follow the agent: what a WebMCP call is doing ── */
+#agent-caption {
+    position: fixed;
+    left: 50%;
+    bottom: 22px;
+    transform: translateX(-50%);
+    z-index: 1500;
+    max-width: min(640px, calc(100vw - 32px));
+    padding: 8px 14px;
+    border-radius: 20px;
+    font-size: 13px;
+    font-weight: 600;
+    color: #fff;
+    background: #1e293b;
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.28);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    pointer-events: none;
+}
+#agent-caption[hidden] { display: none; }
+#agent-caption.busy { background: #4f46e5; }
+#agent-caption.done { background: #15803d; }
+#agent-caption.failed { background: #b91c1c; }

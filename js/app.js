@@ -311,12 +311,14 @@
             const t = vocab.describe(iri);
             return t ? { label: t.label, comment: t.comment, vocab: t.vocabTitle } : null;
         };
-        if ((viewOverride || state.view) === "schema") return buildSchemaGraphData(state.model, { describeIri });
-        return buildGraphDataFromModel(state.model, state.legacyValidation, {
+        // A CONSTRUCT result shown in the graph (previewConstruct) is drawn instead of the document.
+        const model = state.preview ? state.preview.model : state.model;
+        if ((viewOverride || state.view) === "schema") return buildSchemaGraphData(model, { describeIri });
+        return buildGraphDataFromModel(model, state.preview ? {} : state.legacyValidation, {
             showExternal: state.showExternal,
             showTypeLinks: state.showTypeLinks,
             describeIri,
-            shaclResults: state.shaclResults,
+            shaclResults: state.preview ? null : state.shaclResults,
         });
     }
 
@@ -329,12 +331,13 @@
         ui.applyGraphData(state.graphData, null, { keepPositions: opts.keepPositions });
         updateViewLabel();
         if (diagram && diagram.isActive()) diagram.render({ keepView: opts.keepPositions, keepPositions: opts.keepPositions });
+        highlightShacl();
         if (canvas) canvas.afterRender({ remote: Boolean(opts.remote) });
         if (collab) collab.afterRender();
     }
 
     function updateViewLabel() {
-        const base = state.view === "schema" ? "Schema view (classes & shapes)" : "Instance view";
+        const base = state.preview ? "CONSTRUCT result" : state.view === "schema" ? "Schema view (classes & shapes)" : "Instance view";
         document.getElementById("view-label").textContent = diagram && diagram.isActive() ? `${base} · box diagram` : base;
     }
 
@@ -402,6 +405,8 @@
             document.getElementById("toggle-external").classList.toggle("active", state.showExternal);
         }
         Rete.invalidate();
+        // The document changed: a CONSTRUCT result on screen no longer belongs to it.
+        if (state.preview) exitPreview({ quiet: true });
         vocab.setDocumentModel(state.model);
         render({ keepPositions: !opts.fresh, remote: Boolean(opts.remote) });
         relint();
@@ -879,6 +884,90 @@
         }, 380);
     }
 
+    /** After a SHACL run: rings on the nodes that were checked (green: conform, red: do not), the
+     *  properties at fault named under the node, and their links drawn in red. */
+    function highlightShacl() {
+        if (!canvas) return;
+        const marks = [];
+        if (state.shaclResults && !state.preview && state.view === "instances") {
+            const ctx = state.model ? state.model.context : {};
+            state.shaclResults.forEach((entry, id) => {
+                if (!graph.hasNode(id)) return;
+                const paths = [...new Set(entry.paths || [])];
+                marks.push({ id, color: entry.ok ? "#22c55e" : "#ef4444", notes: paths.slice(0, 4).map(p => `✗ ${JsonLd.compactIri(ctx, p, { vocab: true })}`).concat(paths.length > 4 ? [`+${paths.length - 4} more`] : []) });
+                if (!paths.length) return;
+                graph.forEachOutEdge(id, (edge, attrs) => {
+                    if (!paths.includes(attrs.edgeType)) return;
+                    graph.mergeEdgeAttributes(edge, { color: "#ef4444", originalColor: "#ef4444", size: 4, zIndex: 5 });
+                });
+            });
+        }
+        canvas.setHighlights(marks);
+    }
+
+    // ── A CONSTRUCT result in the graph view, with the way back ──
+
+    const previewBar = document.createElement("div");
+    previewBar.id = "preview-notice";
+    previewBar.hidden = true;
+    document.getElementById("graph-container").appendChild(previewBar);
+
+    /** Draw the constructed triples in the graph view. The document and the editor are not touched. */
+    function previewConstruct(triples) {
+        if (!triples || !triples.length) { notify("The query constructed no triples: nothing to show.", "info"); return false; }
+        const doc = Rete.triplesToJsonld(triples, documentPrefixes());
+        const positions = state.preview ? state.preview.positions : new Map();
+        if (!state.preview) graph.forEachNode((id, a) => positions.set(id, { x: a.x, y: a.y }));
+        state.preview = { model: JsonLd.buildModel(doc), triples, positions, view: state.preview ? state.preview.view : state.view, external: state.preview ? state.preview.external : state.showExternal };
+        state.showExternal = true;   // a result is mostly links to things it does not describe
+        if (diagram && diagram.isActive()) setDiagram(false);
+        if (state.view !== "instances") { state.view = "instances"; document.getElementById("toggle-schema").classList.remove("active"); }
+        ui.clearSelection();
+        render({ keepPositions: false });
+        setTimeout(() => sigmaInstance.getCamera().animatedReset({ duration: 300 }), 50);
+        previewBar.innerHTML = "";
+        const text = document.createElement("span");
+        text.textContent = `Showing the result of a CONSTRUCT query: ${triples.length} triple${triples.length === 1 ? "" : "s"}. The document is unchanged.`;
+        previewBar.appendChild(text);
+        const back = document.createElement("button");
+        back.type = "button";
+        back.className = "tool-btn primary";
+        back.id = "preview-back";
+        back.textContent = "← Back to the document";
+        back.addEventListener("click", () => exitPreview());
+        previewBar.appendChild(back);
+        const open = document.createElement("button");
+        open.type = "button";
+        open.className = "tool-btn";
+        open.textContent = "Open as new document";
+        open.title = "Replace the document with this result (Ctrl+Z in the editor returns)";
+        open.addEventListener("click", () => { const t = state.preview.triples; exitPreview({ quiet: true }); loadConstructResult(t); });
+        previewBar.appendChild(open);
+        previewBar.hidden = false;
+        updateViewLabel();
+        return true;
+    }
+
+    /** Back to the document's own graph, with the nodes where they were. */
+    function exitPreview(opts = {}) {
+        if (!state.preview) return false;
+        const p = state.preview;
+        state.preview = null;
+        previewBar.hidden = true;
+        state.showExternal = p.external;
+        document.getElementById("toggle-external").classList.toggle("active", state.showExternal);
+        if (opts.quiet) return true;
+        if (p.view !== state.view) { state.view = p.view; document.getElementById("toggle-schema").classList.toggle("active", p.view === "schema"); }
+        ui.clearSelection();
+        render({ keepPositions: false });
+        // Put the nodes back where they were before the result was shown.
+        let restored = 0;
+        graph.forEachNode(id => { const q = p.positions.get(id); if (q) { graph.setNodeAttribute(id, "x", q.x); graph.setNodeAttribute(id, "y", q.y); restored += 1; } });
+        if (restored === graph.order) { ui.stopLayout(); sigmaInstance.refresh(); }
+        setTimeout(() => sigmaInstance.getCamera().animatedReset({ duration: 300 }), 50);
+        return true;
+    }
+
     function setShaclResults(map) {
         state.shaclResults = map;
         if (state.view !== "instances") setView("instances");
@@ -997,7 +1086,38 @@
         }
     }
 
-    document.querySelectorAll(".fmt-btn").forEach(btn => btn.addEventListener("click", () => setSourceFormat(btn.dataset.fmt)));
+    document.querySelectorAll(".fmt-btn").forEach(btn => btn.addEventListener("click", () => { setEditorSection(null); setSourceFormat(btn.dataset.fmt); }));
+
+    // ── SPARQL and SHACL as sections of the source editor ──
+    // The same query editor and results as the Data & tools tabs, next to the text.
+    const editorSection = document.getElementById("editor-section");
+    let activeSection = null;
+    function setEditorSection(kind) {
+        if (kind === activeSection) return;
+        activeSection = kind;
+        document.getElementById("jsonld-editor-panel").classList.toggle("section-open", Boolean(kind));
+        editorSection.hidden = !kind;
+        document.querySelectorAll(".sec-btn").forEach(b => b.classList.toggle("active", b.dataset.section === kind));
+        document.querySelectorAll(".fmt-btn").forEach(b => b.classList.toggle("active", !kind && b.dataset.fmt === editor.getFormat()));
+        if (kind) {
+            editorSection.innerHTML = "";
+            tools.mount(kind, editorSection);
+        } else {
+            setTimeout(() => editor.refresh && editor.refresh(), 0);
+        }
+    }
+    document.querySelectorAll(".sec-btn").forEach(btn => btn.addEventListener("click", () => setEditorSection(btn.dataset.section)));
+    const wireSectionMoves = () => tools.onMoved((kind, from) => {
+        // Opened in Data & tools while it was a section of the editor: the editor shows the text again.
+        if (from === editorSection && activeSection === kind) setEditorSection(null);
+        // Opened in the editor while its tab was showing: say where it went.
+        else if (from && from.id === "data-panel-content") {
+            const note = document.createElement("p");
+            note.className = "panel-empty";
+            note.textContent = `${kind === "sparql" ? "SPARQL" : "SHACL"} is open in the source editor. Click this tab again to bring it back here.`;
+            from.appendChild(note);
+        }
+    });
 
     editor.setTurtleSubjectResolver(nodeId => {
         const forms = [`<${nodeId}>`];
@@ -1056,6 +1176,14 @@
         setShaclResults,
         setView,
         loadConstructResult,
+        previewConstruct,
+        exitPreview,
+        isPreview: () => Boolean(state.preview),
+        /** Open the workbench's Find with a query (the agent tools show what they search for). */
+        findTerms: opts => workbench.findTerms(opts),
+        /** Show SPARQL or SHACL as a section of the source editor ("sparql", "shacl"), or the text again (null). */
+        setEditorSection: kind => { if (kind && !editor.isJsonldEditorOpen()) document.getElementById("jsonld-editor-toggle").click(); setEditorSection(kind); },
+        getEditorSection: () => activeSection,
         download,
         mergeDocument,
         mermaidText,
@@ -1073,6 +1201,7 @@
     };
 
     const tools = createTools(app);
+    wireSectionMoves();
     workbench = createWorkbench(app);
     const io = createIO(app);
     diagram = createDiagram(app, graph);

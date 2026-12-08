@@ -150,7 +150,7 @@ window.CollabBoot = (function () {
         const form = el("form", "modal collab-modal collab-connect");
         overlay.appendChild(form);
         form.appendChild(el("h2", "", "Edit together"));
-        form.appendChild(el("p", "modal-subtitle", "Paste the address of a collaboration server, for example a Hugging Face Space that runs this editor's server. You choose a name and enter its password next; the documents are kept on that server."));
+        form.appendChild(el("p", "modal-subtitle", "Paste the address of a collaboration server. You choose a name and enter its password next; the documents are kept on that server."));
         const label = el("label", "wb-field");
         label.appendChild(el("span", "", "Server address"));
         const input = el("input", "wb-input");
@@ -164,15 +164,6 @@ window.CollabBoot = (function () {
         form.appendChild(label);
         const err = el("div", "collab-error", lastError || "");
         form.appendChild(err);
-        const help = el("p", "modal-subtitle");
-        help.appendChild(document.createTextNode("No server yet? "));
-        const a = el("a", "", "How to run one");
-        a.href = "https://github.com/caviri/jsonld-editor/blob/main/server/README.md";
-        a.target = "_blank";
-        a.rel = "noopener";
-        help.appendChild(a);
-        help.appendChild(document.createTextNode(" (one command with Docker, or a free Space)."));
-        form.appendChild(help);
         const actions = el("div", "wb-actions");
         const go = el("button", "wb-btn primary", "Connect");
         go.type = "submit";

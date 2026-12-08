@@ -66,7 +66,9 @@ function createCanvasTools(deps) {
     container.appendChild(castBox);
 
     const view = () => state.view;
-    const visible = () => !app.isDiagram();
+    // Not over the box diagram, and not over a CONSTRUCT result (it is mine alone: nothing of it is shared).
+    const visible = () => !app.isDiagram() && !app.isPreview();
+    let highlights = [];              // rings that stay: [{ id, color, notes }] (SHACL results)
     const toGraph = (x, y) => sigma.viewportToGraph({ x, y });
     const toView = (x, y) => sigma.graphToViewport({ x, y });
     const round = n => Math.round(n * 10) / 10;
@@ -132,6 +134,41 @@ function createCanvasTools(deps) {
         const v = view();
         strokes().forEach(s => { if (s.v === v && s.pts && s.pts.length >= 2) strokePath(viewportPoints(s), s.c || "#e11d48", s.w || 3); });
         if (drawing) strokePath(drawing.pts, penColor, 3);
+
+        // Rings that stay (SHACL): the node, and under it the properties at fault.
+        highlights.forEach(h => {
+            if (!graph.hasNode(h.id) || graph.getNodeAttribute(h.id, "hidden")) return;
+            const a = graph.getNodeAttributes(h.id);
+            const c = toView(a.x, a.y);
+            const rad = nodeRadius(h.id) + 5;
+            ctx.beginPath();
+            ctx.arc(c.x, c.y, rad, 0, Math.PI * 2);
+            ctx.strokeStyle = h.color;
+            ctx.lineWidth = 3;
+            ctx.globalAlpha = 0.9;
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.arc(c.x, c.y, rad + 5, 0, Math.PI * 2);
+            ctx.lineWidth = 5;
+            ctx.globalAlpha = 0.22;
+            ctx.stroke();
+            ctx.globalAlpha = 1;
+            if (h.notes && h.notes.length) {
+                ctx.font = "600 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+                ctx.textAlign = "center";
+                ctx.textBaseline = "top";
+                h.notes.forEach((note, i) => {
+                    const y = c.y + rad + 22 + i * 13;
+                    const w = ctx.measureText(note).width + 8;
+                    ctx.fillStyle = h.color;
+                    ctx.globalAlpha = 0.92;
+                    ctx.fillRect(c.x - w / 2, y - 1, w, 13);
+                    ctx.globalAlpha = 1;
+                    ctx.fillStyle = "#fff";
+                    ctx.fillText(note, c.x, y);
+                });
+            }
+        });
 
         // Selection pulses: a ring that grows, then comes back to the node.
         const now = performance.now();
@@ -596,6 +633,9 @@ function createCanvasTools(deps) {
         getTool: () => tool,
         tools: () => TOOLS.map(t => ({ id: t[0], title: t[2] })),
         pulse,
+        /** Rings that stay around nodes, with notes under them (SHACL results); [] clears them. */
+        setHighlights(list) { highlights = Array.isArray(list) ? list : []; redraw(); },
+        highlights: () => highlights.slice(),
         castView,
         clearDrawings,
         drawings: () => strokes().filter(s => s.v === view()).length,

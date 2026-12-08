@@ -185,6 +185,8 @@
                         <div class="fmt-switch" role="tablist" aria-label="Source format">
                             <button type="button" class="fmt-btn active" data-fmt="jsonld" title="Edit as JSON-LD">JSON-LD</button>
                             <button type="button" class="fmt-btn" data-fmt="ttl" title="Edit as Turtle (converted by rete; applied back as JSON-LD)">Turtle</button>
+                            <button type="button" class="sec-btn" data-section="sparql" title="Write a SPARQL query: the document is built into a .rete graph and queried">SPARQL</button>
+                            <button type="button" class="sec-btn" data-section="shacl" title="Write SHACL shapes and validate the document against them">SHACL</button>
                         </div>
                         <div id="jsonld-editor-actions">
                             <button id="jsonld-apply-btn" class="jsonld-action-btn" type="button" title="Apply (Ctrl+Enter)">Apply</button>
@@ -198,6 +200,7 @@
                         <button id="jsonld-toggle-minimap-btn" class="jsonld-toolbar-btn" type="button">Minimap</button>
                         <span class="toolbar-hint">Ctrl+Space: terms · drag the edge to resize</span>
                     </div>
+                    <div id="editor-section" hidden></div>
                     <div id="jsonld-editor-status">Loading editor…</div>
                     <div id="jsonld-editor-container">
                         <div id="jsonld-editor-main">
@@ -251,6 +254,7 @@
                                 <button class="layout-menu-item active" data-layout="force" title="Force-directed layout" type="button">🔀 Force Atlas</button>
                                 <button class="layout-menu-item" data-layout="circular" title="Circular layout" type="button">⭕ Circular</button>
                                 <button class="layout-menu-item" data-layout="radial" title="Radial layout by type" type="button">🎯 Radial</button>
+                                <button class="layout-menu-item" data-layout="hive" title="Hive plot: one axis per class, nodes ordered by how connected they are" type="button">✳️ Hive (by class)</button>
                                 <button class="layout-menu-item" data-layout="grid" title="Grid layout" type="button">📐 Grid</button>
                             </div>
                         </div>

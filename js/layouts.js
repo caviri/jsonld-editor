@@ -193,6 +193,31 @@ function createLayouts(graph, sigmaInstance) {
             });
         },
 
+        /**
+         * Hive plot: one straight axis per class, spread around the centre. On its
+         * axis a node sits by how connected it is (the most connected farthest
+         * out), so the links between two classes fan out between their two axes and
+         * links inside a class run along its own axis.
+         */
+        hive() {
+            stopForceAnimation();
+            const groups = groupsByType();
+            const axes = Math.max(1, groups.length);
+            const longest = groups.reduce((m, [, g]) => Math.max(m, g.ids.length), 1);
+            const inner = 80 + axes * 6;
+            const step = Math.max(26, Math.min(60, 900 / longest));
+            groups.forEach(([, group], i) => {
+                const angle = (2 * Math.PI * i) / axes - Math.PI / 2;
+                const ids = group.ids.slice().sort((a, b) => graph.degree(a) - graph.degree(b) || String(graph.getNodeAttribute(a, "label") || a).localeCompare(String(graph.getNodeAttribute(b, "label") || b)));
+                ids.forEach((nodeId, k) => {
+                    const r = inner + k * step;
+                    graph.setNodeAttribute(nodeId, "x", r * Math.cos(angle));
+                    // Sigma draws y upwards.
+                    graph.setNodeAttribute(nodeId, "y", -r * Math.sin(angle));
+                });
+            });
+        },
+
         grid() {
             stopForceAnimation();
             const nodes = [];

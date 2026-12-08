@@ -33,7 +33,7 @@ function createAgentTools(app) {
     const KIND_NAMES = { C: "class", O: "object property", D: "datatype property", A: "annotation property", P: "property", T: "datatype", I: "individual" };
     const MAX_TEXT = WEBMCP_CONFIG.maxTextChars || 60000;
 
-    const settings = Object.assign({ expose: true, allowEdits: true, bridge: false, consoleLog: true }, readSettings());
+    const settings = Object.assign({ expose: true, allowEdits: true, bridge: false, consoleLog: true, follow: true }, readSettings());
     let controller = null;
     let registered = 0;
     let status = "idle";
@@ -828,7 +828,8 @@ function createAgentTools(app) {
             annotations: { readOnlyHint: true },
             run: async ({ shapes, source = "both" }) => {
                 const result = await app.tools.validate({ shapes, source: shapes ? "editor" : source });
-                app.ui.openDataTab("__shacl__");
+                // Following the agent, the shapes and the result are already on screen in the editor's SHACL section.
+                if (!(app.getEditorSection && app.getEditorSection() === "shacl")) app.ui.openDataTab("__shacl__");
                 if (result.error) return fail(result.error);
                 return ok(Object.assign({}, result, { results: result.results.slice(0, 300) }));
             },
@@ -1553,6 +1554,90 @@ function createAgentTools(app) {
         if (def.write && !(result && result.dryRun)) app.notify(`🤖 Agent ${summary}${changes && okFlag ? ` (${changeSummary(changes)})` : ""}${okFlag ? " — Ctrl+Z in the editor undoes it" : ""}`, okFlag ? "info" : "warning");
     }
 
+    // ── Follow the agent ──
+    // With "Follow the agent" on, a person can watch what a tool call does: the
+    // panel it works in opens, a query or shapes are typed in, the node it read or
+    // changed is selected and its text shown. This takes a second or two per call;
+    // calls wait for one another so the screen shows one thing at a time.
+
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    const following = () => Boolean(settings.follow) && !document.hidden;
+    let followQueue = Promise.resolve();
+    let captionEl = null;
+    let captionTimer = null;
+
+    function caption(text, state) {
+        if (!captionEl) {
+            captionEl = document.createElement("div");
+            captionEl.id = "agent-caption";
+            captionEl.setAttribute("role", "status");
+            document.body.appendChild(captionEl);
+        }
+        clearTimeout(captionTimer);
+        captionEl.className = state || "busy";
+        captionEl.textContent = text;
+        captionEl.hidden = false;
+        if (state && state !== "busy") captionTimer = setTimeout(() => { captionEl.hidden = true; }, 1800);
+    }
+
+    /** Write text into a code editor a few characters at a time (about `budget` ms in all). */
+    async function typeInto(cm, text, budget = 1500) {
+        if (!cm) return;
+        const steps = Math.max(1, Math.min(60, Math.ceil(text.length / 3)));
+        const size = Math.ceil(text.length / steps);
+        cm.setValue("");
+        for (let i = size; i < text.length + size; i += size) {
+            cm.setValue(text.slice(0, i));
+            cm.setCursor(cm.lineCount(), 0);
+            await sleep(budget / steps);
+        }
+    }
+
+    const WRITES_SHOWN_IN_SOURCE = /^(create_|set_property|remove_property|add_type|declare_reused_term|add_prefix|apply_problem_fix|add_shapes_to_document|delete_node|create_ontology_header|apply_sketch)/;
+
+    /** Before the tool runs: open where it works and show what it was given. */
+    async function followBefore(def, input) {
+        caption(`🤖 Agent · ${def.title || def.name}…`, "busy");
+        const editors = app.tools && app.tools.editors ? app.tools.editors() : {};
+        if (def.name === "run_sparql" && input.query) {
+            app.setEditorSection("sparql");
+            await sleep(350);
+            await typeInto(editors.sparql, String(input.query));
+            await sleep(300);
+            // The same run a person gets with Run ▶: the result appears under the query.
+            try { await app.tools.runSparql(); } catch (_) { /* the tool reports the error */ }
+        } else if (def.name === "validate_shacl" || def.name === "generate_shacl_shapes") {
+            app.setEditorSection("shacl");
+            await sleep(350);
+            if (input.shapes) { await typeInto(editors.shacl, String(input.shapes)); await sleep(300); }
+        } else if (def.name === "search_terms" && input.query) {
+            app.findTerms({ query: String(input.query), kind: input.kind && input.kind !== "all" ? input.kind : undefined });
+            await sleep(700);
+        } else if (def.name === "describe_node" && input.id) {
+            const iri = resolveNode(input.id);
+            if (iri && app.hasNode(iri)) { app.selectNode(iri); await sleep(600); }
+        } else if (def.write && WRITES_SHOWN_IN_SOURCE.test(def.name) && !(input && input.dry_run)) {
+            // The text is about to change: have it on screen.
+            app.setEditorSection(null);
+            await sleep(400);
+        }
+    }
+
+    /** After it ran: show what it changed, and say how it went. */
+    async function followAfter(def, input, result, changes) {
+        const failed = Boolean(result && result.ok === false);
+        if (changes && !failed) {
+            const first = changes.added[0] || changes.changed[0];
+            if (first && app.hasNode(first.iri)) {
+                app.selectNode(first.iri);
+                if (app.revealInEditor) app.revealInEditor(first.iri);
+                await sleep(900);
+            } else if (changes.removed.length) await sleep(500);
+        }
+        const what = changes ? changeSummary(changes) : "";
+        caption(`${failed ? "✗" : "✓"} Agent · ${def.title || def.name}${what ? ` · ${what}` : ""}`, failed ? "failed" : "done");
+    }
+
     function toWebMcpTool(def) {
         return {
             name: def.name,
@@ -1561,6 +1646,18 @@ function createAgentTools(app) {
             inputSchema: def.inputSchema,
             annotations: def.annotations,
             execute: async (input) => {
+                if (!following()) return runTool(def, input);
+                // One call at a time on screen.
+                const turn = followQueue.then(() => runTool(def, input, true));
+                followQueue = turn.catch(() => {});
+                return turn;
+            },
+        };
+    }
+
+    async function runTool(def, input, follow) {
+        {
+            {
                 const started = Date.now();
                 let result;
                 let changes = null;
@@ -1570,6 +1667,7 @@ function createAgentTools(app) {
                     result = fail("No document is loaded yet.");
                 } else {
                     const before = def.write ? snapshot() : null;
+                    if (follow) { try { await followBefore(def, input || {}); } catch (err) { console.warn("follow:", err); } }
                     try {
                         // Live collaboration attributes the edit to "agent" (via this person).
                         result = await (app.withActor
@@ -1581,9 +1679,10 @@ function createAgentTools(app) {
                     if (before) changes = diffSnapshots(before, snapshot());
                 }
                 record(def, input, result, started, changes);
+                if (follow) { try { await followAfter(def, input || {}, result, changes); } catch (err) { console.warn("follow:", err); } }
                 return result;
-            },
-        };
+            }
+        }
     }
 
     function unregister(reason) {
@@ -1848,6 +1947,9 @@ function createAgentTools(app) {
         left.appendChild(toggle("Allow agents to edit the document", "Off: agents can only read, search, query and validate.", "allowEdits", on => {
             renderStatus();
             lifecycle(on ? "Edits by agents are now allowed." : "Edits by agents are now blocked; read-only tools still work.");
+        }));
+        left.appendChild(toggle("Follow the agent", "Show what each call does as it happens: panels open, queries are typed in, changed nodes are selected and shown in the text. Calls take a second or two longer.", "follow", on => {
+            lifecycle(on ? "Following the agent: its calls are shown on screen." : "Not following the agent: calls run at full speed.");
         }));
         left.appendChild(toggle("Connect the MCP-B extension", "Loads the @mcp-b/global bridge (jsDelivr). Adds WebMCP where the browser lacks it and lets the MCP-B extension reach these tools. Reload to disconnect.", "bridge", on => {
             if (on) register();

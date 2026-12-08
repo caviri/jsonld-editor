@@ -103,9 +103,10 @@ const Rete = (function () {
     /** The current document as an open rete graph (cached per text). */
     async function graphForJsonld(text) {
         if (cache.text === text && cache.graph) return cache;
+        const started = performance.now();
         const bytes = await buildBytes(prepareJsonld(text), "jsonld");
         const graph = await openBytes(bytes);
-        cache = { text, bytes, graph };
+        cache = { text, bytes, graph, buildMs: performance.now() - started, builtAt: Date.now() };
         return cache;
     }
 
@@ -490,10 +491,20 @@ const Rete = (function () {
 
     /** SPARQL over the document. Returns the engine's raw envelope. */
     async function sparql(text, query, opts = {}) {
-        const { graph } = await graphForJsonld(text);
+        // The document is built into a .rete graph (kept until the document changes), then queried.
+        const reused = cache.text === text && Boolean(cache.graph);
+        const built = await graphForJsonld(text);
+        const graph = built.graph;
         const started = performance.now();
         const env = graph.queryRaw(query, { reason: Boolean(opts.reason) });
-        return { env, ms: performance.now() - started, warnings: graph.lastWarnings ? graph.lastWarnings() : [] };
+        let quads = null;
+        try { quads = graph.info().quads; } catch (_) { /* optional */ }
+        return {
+            env,
+            ms: performance.now() - started,
+            warnings: graph.lastWarnings ? graph.lastWarnings() : [],
+            rete: { bytes: built.bytes ? built.bytes.length : 0, quads, buildMs: built.buildMs || 0, reused },
+        };
     }
 
     /**

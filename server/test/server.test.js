@@ -251,7 +251,8 @@ test("ALLOW_ORIGINS limits the sites; SERVE_APP=false is a relay only", async ()
         const home = await fetch(`${rb}/`);
         assert.equal(home.status, 200);
         const html = await home.text();
-        assert.match(html, /collaboration server/);
+        assert.match(html, /collaboration relay/);
+        assert.match(html, /h4ck1ng.science/);
         assert.ok(html.includes(`https://caviri.github.io/jsonld-editor/?server=${encodeURIComponent(`${rb}/`)}`), html);
         assert.equal((await fetch(`${rb}/js/app.js`)).status, 404);
         assert.equal((await fetch(`${rb}/api/collab/config`, { headers: { Origin: "https://evil.example" } })).status, 403);
@@ -265,6 +266,14 @@ test("ALLOW_ORIGINS limits the sites; SERVE_APP=false is a relay only", async ()
         await new Promise(res => bad.on("error", res));
         const good = new WebSocket(`${rb.replace("http", "ws")}/ws/main?token=${encodeURIComponent(tok)}`, { origin: "https://caviri.github.io" });
         await new Promise((res, rej) => { good.on("open", res); good.on("error", rej); });
+        // The relay's page says, as counts, who uses it: no names of rooms or people.
+        const info = await (await fetch(`${rb}/api/relay`)).json();
+        assert.equal(info.password, true);
+        assert.equal(info.rooms, 1);
+        assert.deepEqual(info.allowedSites, ["https://caviri.github.io"]);
+        assert.deepEqual(info.services, [{ site: "caviri.github.io", connections: 1 }]);
+        assert.equal(info.people, 1);
+        assert.ok(!JSON.stringify(info).includes("Alice") && !JSON.stringify(info).includes("main"));
         good.close();
     } finally {
         await relay.stop();

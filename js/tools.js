@@ -188,8 +188,14 @@ function createTools(app) {
         const status = el("p", "tool-status", Rete.getState() === "ready" ? "Running…" : "Loading the rete engine…");
         sparqlResults.appendChild(status);
         try {
-            const { env, ms, warnings } = await Rete.sparql(app.getTextForEngine(), sparqlEditor.getValue(), { reason });
+            status.textContent = Rete.getState() === "ready" ? "Building the .rete graph from the document and querying it…" : "Loading the rete engine…";
+            const { env, ms, warnings, rete } = await Rete.sparql(app.getTextForEngine(), sparqlEditor.getValue(), { reason });
             sparqlResults.innerHTML = "";
+            // What was queried: the document as a .rete graph, built now or kept from the last run.
+            const built = el("div", "tool-status rete-built");
+            const kb = rete.bytes >= 1024 ? `${(rete.bytes / 1024).toFixed(1)} kB` : `${rete.bytes} bytes`;
+            built.textContent = `.rete graph: ${rete.quads === null ? "" : `${rete.quads} triples, `}${kb} · ${rete.reused ? "already built (document unchanged)" : `built in ${rete.buildMs.toFixed(0)} ms`}`;
+            sparqlResults.appendChild(built);
             const info = el("div", "tool-status");
             if (env.kind === "select") {
                 info.textContent = `${env.rows.length} row${env.rows.length === 1 ? "" : "s"} · ${ms.toFixed(1)} ms${reason ? " · with reasoning" : ""}`;
@@ -202,7 +208,14 @@ function createTools(app) {
                 const triples = env.triples || [];
                 lastConstruct = triples;
                 info.textContent = `${triples.length} triple${triples.length === 1 ? "" : "s"} · ${ms.toFixed(1)} ms`;
-                const openBtn = el("button", "wb-mini-btn primary", "Open as new document");
+                // Look at the result as a graph without leaving the document; "Back" returns.
+                const showBtn = el("button", "wb-mini-btn primary", "Show in the graph");
+                showBtn.type = "button";
+                showBtn.title = "Draw the constructed graph in the graph view. The document is not changed: Back to the document returns.";
+                showBtn.addEventListener("click", () => app.previewConstruct(lastConstruct));
+                info.appendChild(document.createTextNode("  "));
+                info.appendChild(showBtn);
+                const openBtn = el("button", "wb-mini-btn", "Open as new document");
                 openBtn.type = "button";
                 openBtn.title = "Load the constructed graph into the editor as JSON-LD (Ctrl+Z goes back)";
                 openBtn.addEventListener("click", () => app.loadConstructResult(lastConstruct));
@@ -399,6 +412,8 @@ function createTools(app) {
                 const msg = (Array.isArray(r.resultMessage) ? r.resultMessage.join("; ") : r.resultMessage) || `${comp}${path ? ` on ${path}` : ""}`;
                 const severity = JsonLd.localName(r.resultSeverity || "Violation");
                 if (severity === "Violation") entry.ok = false;
+                // The properties at fault: highlighted on the graph (app.setShaclResults).
+                if (r.resultPath) (entry.paths = entry.paths || []).push(String(r.resultPath).replace(/^<|>$/g, ""));
                 entry.errors.push(`${severity}: ${msg}${r.valueNode ? ` (value ${r.valueNode})` : ""}`);
                 byNode.set(focus, entry);
             });
@@ -564,10 +579,24 @@ function createTools(app) {
     buildSparqlUi();
     buildShaclUi();
 
+    // SPARQL and SHACL have two homes: a tab of Data & tools, and a section of the
+    // source editor. There is one of each (one query, one result): it moves to
+    // where it was opened last, and the other home is told (onMoved).
+    let onMoved = () => {};
+    function mount(kind, container) {
+        const root = kind === "sparql" ? sparqlRoot : shaclRoot;
+        const cm = kind === "sparql" ? sparqlEditor : shaclEditor;
+        if (root.parentElement !== container) {
+            const from = root.parentElement;
+            container.appendChild(root);
+            if (from) onMoved(kind, from, container);
+        }
+        setTimeout(() => cm.refresh(), 0);
+    }
     const tabs = [
         { id: "__problems__", label: "⚠ Problems", render: c => { c.appendChild(problemsRoot); } },
-        { id: "__sparql__", label: "SPARQL", render: c => { c.appendChild(sparqlRoot); setTimeout(() => sparqlEditor.refresh(), 0); } },
-        { id: "__shacl__", label: "SHACL", render: c => { c.appendChild(shaclRoot); setTimeout(() => shaclEditor.refresh(), 0); } },
+        { id: "__sparql__", label: "SPARQL", render: c => mount("sparql", c) },
+        { id: "__shacl__", label: "SHACL", render: c => mount("shacl", c) },
     ];
 
     return {
@@ -576,6 +605,13 @@ function createTools(app) {
         getProblems: () => problems,
         generateShapes,
         validate,
+        mount,
+        onMoved: fn => { onMoved = fn; },
+        runSparql: () => runners.sparql(),
+        runShacl: () => runShacl(),
+        getQueryText: () => sparqlEditor.getValue(),
+        setQueryText: text => sparqlEditor.setValue(text),
+        editors: () => ({ sparql: sparqlEditor, shacl: shaclEditor }),
         getShapesText: () => shaclEditor.getValue(),
         setShapesText: text => shaclEditor.setValue(text),
     };

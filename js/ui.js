@@ -581,8 +581,48 @@ function createUI(graph, sigmaInstance, layoutManager, editorModule) {
         document.querySelectorAll(".data-table tr.selected").forEach(row => row.classList.remove("selected"));
     }
 
+    /** The classes (types) of the graph, each with its colour and count: click one for its table. */
+    function renderClassList(container) {
+        const list = document.createElement("div");
+        list.className = "class-list";
+        const types = Object.entries(nodesByType).sort((a, b) => b[1].length - a[1].length);
+        if (!types.length) { container.innerHTML = "<p class='panel-empty'>No classes in this view.</p>"; return; }
+        types.forEach(([type, nodes]) => {
+            const b = document.createElement("button");
+            b.type = "button";
+            b.className = "class-chip";
+            b.dataset.type = type;
+            const dot = document.createElement("span");
+            dot.className = "data-tab-dot";
+            dot.style.background = (nodes[0] && nodes[0].color) || "";
+            const name = document.createElement("span");
+            name.className = "class-chip-name";
+            name.textContent = type;
+            const count = document.createElement("span");
+            count.className = "data-tab-count";
+            count.textContent = nodes.length;
+            b.append(dot, name, count);
+            b.title = `Show the ${nodes.length} ${type} node${nodes.length === 1 ? "" : "s"} as a table`;
+            b.addEventListener("click", () => switchTab(type));
+            list.appendChild(b);
+        });
+        container.appendChild(list);
+    }
+
+    /** Only the class whose table is open has a tab, next to "Classes". */
+    function showTypeTab(type) {
+        dataPanelTabs.querySelectorAll(".data-tab.type-tab").forEach(t => t.remove());
+        if (!type || !nodesByType[type]) return;
+        const nodes = nodesByType[type];
+        const tab = makeTab(type, type, nodes[0] && nodes[0].color, nodes.length);
+        tab.classList.add("type-tab");
+        const classes = dataPanelTabs.querySelector('.data-tab[data-type="__classes__"]');
+        if (classes) classes.after(tab); else dataPanelTabs.prepend(tab);
+    }
+
     function switchTab(type) {
         activeDataTab = type;
+        if (nodesByType[type]) showTypeTab(type);
         document.querySelectorAll(".data-tab").forEach(tab => {
             tab.classList.toggle("active", tab.dataset.type === type);
         });
@@ -594,6 +634,11 @@ function createUI(graph, sigmaInstance, layoutManager, editorModule) {
             return;
         }
         dataPanelContent.classList.remove("tool-content");
+        if (type === "__classes__") {
+            dataPanelContent.innerHTML = "";
+            renderClassList(dataPanelContent);
+            return;
+        }
         dataPanelContent.innerHTML = type === "__validation__" ? buildValidationTable() : buildTable(type);
         dataPanelContent.querySelectorAll(".data-table tr[data-node-id]").forEach(row => {
             row.addEventListener("click", e => {
@@ -622,11 +667,14 @@ function createUI(graph, sigmaInstance, layoutManager, editorModule) {
 
     function rebuildDataTabs(preferredType = null) {
         dataPanelTabs.innerHTML = "";
+        // One "Classes" tab: its list (names, colours, counts) appears when it is clicked.
         let firstTab = null;
-        Object.entries(nodesByType).sort((a, b) => b[1].length - a[1].length).forEach(([type, nodes]) => {
-            dataPanelTabs.appendChild(makeTab(type, type, nodes[0] && nodes[0].color, nodes.length));
-            if (!firstTab) firstTab = type;
-        });
+        const typeCount = Object.keys(nodesByType).length;
+        if (typeCount) {
+            dataPanelTabs.appendChild(makeTab("__classes__", "Classes", null, typeCount));
+            firstTab = "__classes__";
+            if (preferredType && nodesByType[preferredType]) showTypeTab(preferredType);
+        }
         const valMeta = graphData.metadata.validation || {};
         if (valMeta.valid + valMeta.invalid > 0) {
             dataPanelTabs.appendChild(makeTab("__validation__", "Validation", valMeta.invalid === 0 ? cssVar("--success") : cssVar("--error"), `${valMeta.valid}/${valMeta.valid + valMeta.invalid}`));

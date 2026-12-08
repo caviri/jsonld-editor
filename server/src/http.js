@@ -89,18 +89,107 @@ export function createHttp({ config, auth, storage, rooms, hfSync, vendor, versi
         return `${proto}://${req.headers.host}/`;
     }
 
-    /** SERVE_APP=false: this server is a relay only; say where the editor is. */
+    /** What a relay says about itself, to anyone: counts and sites, never names of rooms or people. */
+    function relayInfo(req) {
+        const services = new Map();
+        let connections = 0;
+        const people = new Set();
+        rooms.all().forEach(r => r.conns.forEach((c, ws) => {
+            connections += 1;
+            people.add(c.user.id);
+            const site = ws.site || "direct";
+            services.set(site, (services.get(site) || 0) + 1);
+        }));
+        return {
+            ok: true,
+            title: config.title,
+            version,
+            ready: isReady(),
+            uptime: Math.round((Date.now() - started) / 1000),
+            address: publicUrl(req),
+            password: config.authEnabled,
+            rooms: storage.listDocIds().length,
+            openRooms: rooms.all().filter(r => r.conns.size).length,
+            people: people.size,
+            connections,
+            services: [...services.entries()].map(([site, n]) => ({ site, connections: n })).sort((a, b) => b.connections - a.connections),
+            allowedSites: config.allowOrigins,
+            storage: hfSync ? `Hugging Face dataset ${config.hf.repo}` : "this server's disk",
+            editor: config.editorUrl,
+        };
+    }
+
+    /** SERVE_APP=false: this server is a relay only; say what it is, who uses it and where the editor is. */
     function relayPage(req, res) {
         const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
         const me = publicUrl(req);
         let link = "";
         try { const u = new URL(config.editorUrl); u.searchParams.set("server", me); link = u.href; } catch (_) { /* no editor address */ }
-        const html = Buffer.from(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(config.title)} — collaboration server</title>
-<style>body{font:15px/1.5 system-ui,sans-serif;max-width:36rem;margin:12vh auto;padding:0 1.2rem;color:#1e293b}code{background:#f1f5f9;padding:.15rem .4rem;border-radius:4px;word-break:break-all}a{color:#2563eb}</style></head>
-<body><h1>${esc(config.title)}</h1><p>This is a collaboration server for the JSON-LD editor. The editor itself is not served here.</p>
-${link ? `<p><a href="${esc(link)}">Open the editor connected to this server</a></p>` : ""}
-<p>Or open the editor, choose <strong>👥 Together</strong> and paste this address:</p><p><code>${esc(me)}</code></p>
-<p>${config.authEnabled ? "You are asked for the password next." : "This server has no password."}</p></body></html>`);
+        const html = Buffer.from(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(config.title)} — relay</title>
+<style>
+:root{color-scheme:dark}
+body{margin:0;background:#07090a;color:#7dfc9b;font:14px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+main{max-width:46rem;margin:7vh auto;padding:0 1.2rem}
+h1{font-size:15px;font-weight:400;margin:0 0 1.2rem;color:#c9a227}
+h1 b{color:#7dfc9b}
+h2{font-size:12px;font-weight:400;letter-spacing:.12em;text-transform:uppercase;color:#4c8f5f;margin:1.6rem 0 .4rem}
+a{color:#c9a227}
+dl{display:grid;grid-template-columns:11rem 1fr;gap:.1rem .8rem;margin:0}
+dt{color:#4c8f5f}dd{margin:0;overflow-wrap:anywhere}
+.on{color:#7dfc9b}.off{color:#f87171}.dim{color:#4c8f5f}
+code{color:#e5e7eb;word-break:break-all}
+table{border-collapse:collapse;width:100%}td{padding:.05rem 0}td.n{text-align:right;color:#e5e7eb}
+.cur{display:inline-block;width:.55em;height:1em;background:#7dfc9b;vertical-align:-.15em;animation:b 1.1s steps(1) infinite}
+@keyframes b{50%{opacity:0}}
+@media (prefers-reduced-motion:reduce){.cur{animation:none}}
+footer{margin-top:2.2rem;color:#4c8f5f;font-size:12px}
+</style></head>
+<body><main>
+<h1>$ relay <b>${esc(config.title)}</b> <span class="cur"></span></h1>
+<p>A collaboration relay for the JSON-LD editor: sign-in, rooms and live sync. The editor is not served here.</p>
+<h2>status</h2>
+<dl>
+<dt>state</dt><dd id="state" class="dim">…</dd>
+<dt>version</dt><dd id="version" class="dim">…</dd>
+<dt>uptime</dt><dd id="uptime" class="dim">…</dd>
+<dt>password</dt><dd>${config.authEnabled ? "required" : '<span class="off">none: anyone can edit</span>'}</dd>
+<dt>rooms</dt><dd id="rooms" class="dim">…</dd>
+<dt>people online</dt><dd id="people" class="dim">…</dd>
+<dt>documents kept in</dt><dd id="storage" class="dim">…</dd>
+</dl>
+<h2>services connected to this relay</h2>
+<table id="services"><tr><td class="dim">…</td></tr></table>
+<h2>sites that may connect</h2>
+<p id="allowed" class="dim">…</p>
+<h2>use it</h2>
+${link ? `<p>&gt; <a href="${esc(link)}">open the editor connected to this relay</a></p>` : ""}
+<p>&gt; or open the editor, choose <b>👥 Together</b> and paste: <code>${esc(me)}</code></p>
+<footer>part of <a href="https://h4ck1ng.science" rel="noopener">h4ck1ng.science</a> · <a href="https://github.com/caviri/jsonld-editor" rel="noopener">source</a> · <a href="api/relay">json</a></footer>
+</main>
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  function set(id, text, cls) { var e = $(id); e.textContent = text; e.className = cls || ""; }
+  function span(s) { var d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60); return (d ? d + "d " : "") + (h ? h + "h " : "") + m + "m " + (s % 60) + "s"; }
+  function tick() {
+    fetch("api/relay", { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (j) {
+      set("state", j.ready ? "online" : "starting", j.ready ? "on" : "off");
+      set("version", j.version);
+      set("uptime", span(j.uptime));
+      set("rooms", j.rooms + " (" + j.openRooms + " open now)");
+      set("people", j.people + " (" + j.connections + " connection" + (j.connections === 1 ? "" : "s") + ")");
+      set("storage", j.storage);
+      set("allowed", j.allowedSites.indexOf("*") >= 0 ? "any site (the password is the lock)" : j.allowedSites.join("  "));
+      var t = $("services");
+      t.textContent = "";
+      if (!j.services.length) { var r0 = t.insertRow(), c0 = r0.insertCell(); c0.textContent = "nobody is connected right now"; c0.className = "dim"; }
+      j.services.forEach(function (s) { var r = t.insertRow(); r.insertCell().textContent = s.site; var c = r.insertCell(); c.textContent = s.connections + " connection" + (s.connections === 1 ? "" : "s"); c.className = "n"; });
+    }).catch(function () { set("state", "unreachable", "off"); });
+  }
+  tick();
+  setInterval(tick, 10000);
+})();
+</script></body></html>`);
         res.writeHead(200, headers({ "Content-Type": MIME[".html"], "Content-Length": html.length, "Cache-Control": "no-store" }));
         res.end(req.method === "HEAD" ? undefined : html);
     }
@@ -207,6 +296,7 @@ ${link ? `<p><a href="${esc(link)}">Open the editor connected to this server</a>
                 space: config.spaceId || null,
             });
         }
+        if (parts[1] === "relay" && method === "GET") return json(res, 200, relayInfo(req));
         if (parts[1] === "status" && method === "GET") {
             return json(res, 200, { ok: true, version, ready: isReady(), uptime: Math.round((Date.now() - started) / 1000) });
         }
@@ -401,6 +491,8 @@ ${link ? `<p><a href="${esc(link)}">Open the editor connected to this server</a>
                 if (room.conns.size >= config.maxUsersPerDoc) { ws.close(4429, "too many people in this document"); return; }
                 ws.isAlive = true;
                 ws.on("pong", () => { ws.isAlive = true; });
+                // The site this person's page is on (shown, as a count, on the relay's page).
+                try { ws.site = req.headers.origin ? new URL(req.headers.origin).host : "direct"; } catch (_) { ws.site = "direct"; }
                 room.join(ws, user);
                 ws.off("message", queue);
                 early.forEach(data => room.onMessage(ws, data));
