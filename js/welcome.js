@@ -1,0 +1,442 @@
+/* ==============================================
+   JSON-LD Graph Visualization — Welcome page and the statistics banner
+   ==============================================
+
+   The welcome page is where a visit starts (and comes back to with 🏠):
+
+     examples      the bundled graphs (templates and the sample)
+     your graphs   documents this browser has kept (a small local library,
+                   filled as you work; nothing leaves the browser)
+     together      connect to a collaboration server, or, in a shared
+                   session, the rooms and who is in each
+     tools         everything the editor can do, one click each
+
+   The banner at the top of the page runs the numbers of the open document
+   as one continuous line: triples, graphs, nodes, objects by type, …
+
+   Names of documents, rooms and people are only inserted with textContent.
+*/
+
+function createWelcome(app, deps) {
+    const { io, state, notify } = deps;
+    const LIBRARY_KEY = "jsonld-editor:library";
+    const TEXT_PREFIX = "jsonld-editor:lib:";
+    const START_KEY = "jsonld-editor:welcome-at-start";
+    const MAX_DOCS = 12;
+    const MAX_DOC_CHARS = 1_500_000;
+    let overlay = null;
+
+    function el(tag, className, text) {
+        const e = document.createElement(tag);
+        if (className) e.className = className;
+        if (text !== undefined) e.textContent = text;
+        return e;
+    }
+    function button(label, className, onClick, title) {
+        const b = el("button", className, label);
+        b.type = "button";
+        if (title) b.title = title;
+        b.addEventListener("click", onClick);
+        return b;
+    }
+    function ago(iso) {
+        const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+        if (s < 90) return "just now";
+        if (s < 3600) return `${Math.round(s / 60)} min ago`;
+        if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+        if (s < 86400 * 14) return `${Math.round(s / 86400)} d ago`;
+        return new Date(iso).toLocaleDateString();
+    }
+    function size(chars) {
+        return chars < 1024 ? `${chars} B` : chars < 1048576 ? `${(chars / 1024).toFixed(0)} kB` : `${(chars / 1048576).toFixed(1)} MB`;
+    }
+
+    // ── The local library: graphs kept in this browser ──
+
+    function readIndex() {
+        try { const v = JSON.parse(localStorage.getItem(LIBRARY_KEY) || "[]"); return Array.isArray(v) ? v : []; } catch (_) { return []; }
+    }
+    function writeIndex(list) {
+        try { localStorage.setItem(LIBRARY_KEY, JSON.stringify(list)); return true; } catch (_) { return false; }
+    }
+    function nodeCount(text) {
+        try { const d = JSON.parse(text); return Array.isArray(d["@graph"]) ? d["@graph"].length : Array.isArray(d) ? d.length : 1; } catch (_) { return null; }
+    }
+
+    /** Keep the document under its name (called as the person works; the newest version of a name replaces the older). */
+    function remember(text, name) {
+        if (!text || !text.trim() || text.length > MAX_DOC_CHARS || !name) return false;
+        let list = readIndex();
+        const old = list.find(d => d.name === name);
+        const id = old ? old.id : Math.random().toString(36).slice(2, 10);
+        try { localStorage.setItem(TEXT_PREFIX + id, text); } catch (_) {
+            // Full: let go of the oldest and try once more.
+            const last = list.filter(d => d.id !== id).pop();
+            if (!last) return false;
+            forget(last.id);
+            list = readIndex();
+            try { localStorage.setItem(TEXT_PREFIX + id, text); } catch (__) { return false; }
+        }
+        const entry = { id, name, savedAt: new Date().toISOString(), chars: text.length, nodes: nodeCount(text) };
+        list = [entry].concat(list.filter(d => d.id !== id));
+        list.slice(MAX_DOCS).forEach(d => { try { localStorage.removeItem(TEXT_PREFIX + d.id); } catch (_) { /* ignore */ } });
+        return writeIndex(list.slice(0, MAX_DOCS));
+    }
+    function forget(id) {
+        try { localStorage.removeItem(TEXT_PREFIX + id); } catch (_) { /* ignore */ }
+        writeIndex(readIndex().filter(d => d.id !== id));
+    }
+    function textOf(id) {
+        try { return localStorage.getItem(TEXT_PREFIX + id); } catch (_) { return null; }
+    }
+
+    // ── The welcome page ──
+
+    function close() {
+        if (!overlay) return;
+        overlay.remove();
+        overlay = null;
+        document.removeEventListener("keydown", onKey, true);
+    }
+    function onKey(e) {
+        if (e.key === "Escape" && overlay) { e.stopPropagation(); close(); }
+    }
+
+    function card(title, sub, meta, onOpen) {
+        const c = el("div", "welcome-card");
+        const b = button("", "welcome-card-main", onOpen);
+        b.appendChild(el("strong", "", title));
+        if (sub) b.appendChild(el("span", "welcome-card-sub", sub));
+        if (meta) b.appendChild(el("span", "welcome-card-meta", meta));
+        c.appendChild(b);
+        return c;
+    }
+
+    function examplesSection() {
+        const sec = el("section", "welcome-section");
+        sec.appendChild(el("h3", "", "Examples"));
+        sec.appendChild(el("p", "welcome-note", "Graphs that come with the editor. Opening one replaces the document on screen (Ctrl+Z in the editor returns)."));
+        const grid = el("div", "welcome-grid");
+        const count = doc => (doc && Array.isArray(doc["@graph"]) ? `${doc["@graph"].length} node${doc["@graph"].length === 1 ? "" : "s"}` : "");
+        Object.entries(typeof DOCUMENT_TEMPLATES === "undefined" ? {} : DOCUMENT_TEMPLATES).forEach(([kind, t]) => {
+            grid.appendChild(card(t.title, t.description, count(t.doc), () => { close(); io.newDocument(kind); }));
+        });
+        grid.appendChild(card("Open Pulse sample", "A research software graph: people, organisations, repositories and their links", "data/sample.jsonld.json", () => { close(); io.newDocument("sample"); }));
+        sec.appendChild(grid);
+        return sec;
+    }
+
+    function librarySection() {
+        const sec = el("section", "welcome-section");
+        sec.appendChild(el("h3", "", "Your graphs"));
+        const list = readIndex();
+        const shared = app.isCollab && app.isCollab();
+        sec.appendChild(el("p", "welcome-note", shared
+            ? "Kept in this browser from when you worked alone. In a shared session a graph opens as a new room, or replaces the current one: you are asked."
+            : "Kept in this browser as you work (the last version of each name, up to 12). Nothing is uploaded."));
+        if (!list.length) {
+            sec.appendChild(el("p", "welcome-empty", "Nothing yet: open or edit a graph and it appears here."));
+        } else {
+            const grid = el("div", "welcome-grid");
+            list.forEach(d => {
+                const c = card(d.name, `${d.nodes === null || d.nodes === undefined ? "" : `${d.nodes} node${d.nodes === 1 ? "" : "s"} · `}${size(d.chars)}`, `saved ${ago(d.savedAt)}`, () => {
+                    const text = textOf(d.id);
+                    if (!text) { notify("This graph is no longer in the browser's storage.", "warning"); forget(d.id); render(); return; }
+                    close();
+                    app.loadText(text, d.name);
+                });
+                if (d.name === state.fileName && !shared) c.classList.add("current");
+                const del = button("✕", "welcome-card-del", ev => {
+                    ev.stopPropagation();
+                    if (!del.classList.contains("confirm")) { del.classList.add("confirm"); del.textContent = "Remove?"; setTimeout(() => { del.classList.remove("confirm"); del.textContent = "✕"; }, 3500); return; }
+                    forget(d.id);
+                    render();
+                }, "Remove this graph from the browser");
+                c.appendChild(del);
+                grid.appendChild(c);
+            });
+            sec.appendChild(grid);
+        }
+        const actions = el("div", "welcome-actions");
+        actions.appendChild(button("Open a file…", "wb-btn", () => { close(); document.getElementById("file-open-input").click(); }, ".jsonld .json · .ttl .nt .nq .trig · .rete"));
+        sec.appendChild(actions);
+        return sec;
+    }
+
+    function togetherSection() {
+        const sec = el("section", "welcome-section");
+        sec.appendChild(el("h3", "", "Edit together"));
+        const collab = app.getCollab && app.getCollab();
+        const ctrl = collab && collab.ctrl;
+        if (ctrl && ctrl.doc()) {
+            // In a shared session: the rooms, and who is in each.
+            sec.appendChild(el("p", "welcome-note", `You are connected${ctrl.remote() ? ` to ${ctrl.remote()}` : ""} as ${ctrl.user() ? ctrl.user().name : "a guest"}. These are the rooms: a room is a shared graph.`));
+            const grid = el("div", "welcome-grid");
+            grid.appendChild(el("p", "welcome-empty", "Loading the rooms…"));
+            sec.appendChild(grid);
+            ctrl.listDocs().then(data => {
+                grid.innerHTML = "";
+                data.docs.forEach(d => {
+                    const here = ctrl.doc() && ctrl.doc().id === d.id;
+                    const people = (d.online || []).map(u => u.name);
+                    const c = card(d.title || d.id, `${d.nodes === undefined ? "?" : d.nodes} node${d.nodes === 1 ? "" : "s"}${d.updatedAt ? ` · edited ${ago(d.updatedAt)}` : ""}`,
+                        people.length ? `here now: ${people.slice(0, 5).join(", ")}${people.length > 5 ? "…" : ""}` : "nobody here now",
+                        () => { close(); if (!here) ctrl.openDoc(d.id); });
+                    if (here) c.classList.add("current");
+                    grid.appendChild(c);
+                });
+            }, err => { grid.innerHTML = ""; grid.appendChild(el("p", "collab-error", err.message)); });
+            const actions = el("div", "welcome-actions");
+            actions.appendChild(button("Rooms and invitations", "wb-btn", () => { close(); app.ui.openDataTab("__team__"); }, "Who is editing where, a new room, invite people"));
+            sec.appendChild(actions);
+            return sec;
+        }
+        if (!window.CollabBoot || location.protocol === "file:" || document.querySelector('meta[name="jsonld-editor-collab"]')) {
+            sec.appendChild(el("p", "welcome-note", "Several people can edit the same graph at once through a collaboration server."));
+            return sec;
+        }
+        sec.appendChild(el("p", "welcome-note", "Several people can edit the same graph at once: everyone sees the others' changes, mouse and drawings as they happen. Paste the address of a collaboration server; you choose a name and enter its password next."));
+        const form = el("form", "welcome-connect");
+        const input = el("input", "wb-input");
+        input.type = "text";
+        input.inputMode = "url";
+        input.spellcheck = false;
+        input.placeholder = "https://you-relay.hf.space";
+        input.value = window.CollabBoot.server() || "";
+        input.setAttribute("aria-label", "Server address");
+        const go = el("button", "wb-btn primary", "Connect");
+        go.type = "submit";
+        const err = el("div", "collab-error", window.CollabBoot.error() || "");
+        form.append(input, go);
+        form.addEventListener("submit", async e => {
+            e.preventDefault();
+            err.textContent = "";
+            go.disabled = true;
+            go.textContent = "Connecting…";
+            try { await window.CollabBoot.connect(input.value); } catch (er) { err.textContent = er.message; go.disabled = false; go.textContent = "Connect"; }
+        });
+        sec.appendChild(form);
+        sec.appendChild(err);
+        return sec;
+    }
+
+    /** Everything the editor can do, each one click away. */
+    function toolList() {
+        const open = id => { const w = document.getElementById(id); return w && !w.classList.contains("collapsed"); };
+        const click = id => { const b = document.getElementById(id); if (b) b.click(); };
+        const dataTab = id => { document.getElementById("data-panel").classList.remove("collapsed"); app.ui.openDataTab(id); };
+        const list = [
+            ["🗺️", "Guided tour", "A short walk through the screen, one thing at a time", () => app.tour && app.tour.start(), () => Boolean(app.tour)],
+            ["{ }", "Source editor", "The graph as JSON-LD or Turtle text: edit it and the picture follows", () => { app.setEditorSection(null); if (!open("jsonld-editor-wrapper")) click("jsonld-editor-toggle"); }],
+            ["⌕", "Ontology workbench", "Find classes and properties to reuse in 15 vocabularies, create your own, add instances", () => { if (!open("workbench-wrapper")) click("workbench-toggle"); }],
+            ["?", "SPARQL", "Ask questions of the graph; a CONSTRUCT result can be drawn as a graph", () => app.setEditorSection("sparql")],
+            ["✓", "SHACL", "Write rules (or generate them) and see on the graph which nodes break them", () => app.setEditorSection("shacl")],
+            ["⚠", "Problems", "IRIs that RDF tools drop, undefined prefixes, misspelled terms, with one-click fixes", () => dataTab("__problems__")],
+            ["▦", "Classes and tables", "Every class with its colour; click one for its nodes as a table", () => dataTab("__classes__")],
+            ["🧬", "Schema view", "The classes and how they relate, instead of every node", () => app.setView("schema")],
+            ["▭", "Box diagram", "Nodes as cards joined by right-angled links; exports to Mermaid", () => app.setDiagram(true)],
+            ["✳️", "Hive plot", "One axis per class, nodes ordered by how connected they are", () => { const b = document.querySelector('[data-layout="hive"]'); if (b) b.click(); }],
+            ["✏️", "Draw on the canvas", "Sketch over the graph; right-click it to add nodes or change the mouse tool", () => app.getCanvas() && app.getCanvas().setTool("pen")],
+            ["🤖", "AI agents (WebMCP)", "Let an agent in your browser read, search, edit, query and validate for you", () => dataTab("__agents__")],
+            ["⬇", "Export", "JSON-LD, the ontology alone, Turtle, N-Triples, Mermaid, or a queryable .rete file", () => { const b = document.querySelector('[data-menu="menu-export"]'); if (b) setTimeout(() => b.click(), 0); }],
+        ];
+        if (app.isCollab && app.isCollab()) list.push(["👥", "Team", "Rooms and invitations, who changed what, versions, cast your view", () => dataTab("__team__")]);
+        return list.filter(t => !t[4] || t[4]());
+    }
+
+    function toolsSection() {
+        const sec = el("section", "welcome-section");
+        sec.appendChild(el("h3", "", "Tools"));
+        const grid = el("div", "welcome-tools");
+        toolList().forEach(([icon, title, what, run]) => {
+            const b = button("", "welcome-tool", () => { close(); run(); });
+            b.appendChild(el("span", "welcome-tool-icon", icon));
+            const t = el("span", "welcome-tool-text");
+            t.appendChild(el("strong", "", title));
+            t.appendChild(el("span", "", what));
+            b.appendChild(t);
+            grid.appendChild(b);
+        });
+        sec.appendChild(grid);
+        return sec;
+    }
+
+    function render() {
+        if (!overlay) return;
+        const box = overlay.firstChild;
+        const scroll = box.scrollTop;
+        box.innerHTML = "";
+        const head = el("div", "welcome-head");
+        const titles = el("div");
+        titles.appendChild(el("h2", "", "JSON-LD Explorer"));
+        titles.appendChild(el("p", "modal-subtitle", "Draw, edit and check linked-data graphs and ontologies in the browser. Pick a graph to start, or go straight to the editor."));
+        head.appendChild(titles);
+        head.appendChild(button("Go to the editor →", "wb-btn primary", close));
+        box.appendChild(head);
+        const cols = el("div", "welcome-cols");
+        const left = el("div", "welcome-col");
+        left.append(examplesSection(), librarySection(), togetherSection());
+        const right = el("div", "welcome-col");
+        right.appendChild(toolsSection());
+        cols.append(left, right);
+        box.appendChild(cols);
+        const foot = el("label", "welcome-foot");
+        const cb = el("input");
+        cb.type = "checkbox";
+        cb.checked = wantsStart();
+        cb.addEventListener("change", () => { try { localStorage.setItem(START_KEY, cb.checked ? "1" : "0"); } catch (_) { /* ignore */ } });
+        foot.append(cb, document.createTextNode(" Show this page when the editor opens (🏠 next to the title brings it back)"));
+        box.appendChild(foot);
+        box.scrollTop = scroll;
+    }
+
+    function open() {
+        if (overlay) { render(); return; }
+        overlay = el("div", "modal-overlay welcome-overlay");
+        overlay.id = "welcome-overlay";
+        const box = el("div", "modal welcome");
+        box.setAttribute("role", "dialog");
+        box.setAttribute("aria-label", "Welcome");
+        overlay.appendChild(box);
+        overlay.addEventListener("click", e => { if (e.target === overlay) close(); });
+        document.addEventListener("keydown", onKey, true);
+        document.body.appendChild(overlay);
+        render();
+        setTimeout(() => { const b = box.querySelector(".welcome-head .primary"); if (b) b.focus(); }, 30);
+    }
+
+    function wantsStart() {
+        try { return localStorage.getItem(START_KEY) !== "0"; } catch (_) { return true; }
+    }
+
+    // 🏠 next to the title brings the page back.
+    const home = button("🏠", "welcome-home-btn", open, "Welcome page: examples, your graphs, edit together, all the tools");
+    home.id = "welcome-home-btn";
+    const titleBox = document.querySelector("#sidebar-header h1");
+    if (titleBox) titleBox.appendChild(home);
+
+    // ── The banner: the numbers of the open document, as one continuous line ──
+
+    const RDF_TYPE_HINT = /(#|\/)(Class|ObjectProperty|DatatypeProperty|AnnotationProperty|Property|NamedIndividual|Ontology)$/;
+
+    function namedGraphs(doc) {
+        let n = 0;
+        const walk = (v, top) => {
+            if (Array.isArray(v)) { v.forEach(x => walk(x, false)); return; }
+            if (!v || typeof v !== "object") return;
+            // A named graph: an object that has both a name (@id) and a @graph.
+            if (v["@graph"] !== undefined) { if (v["@id"]) n += 1; walk(v["@graph"], false); }
+        };
+        walk(doc, true);
+        return n;
+    }
+
+    /** What the banner says about the document (also used by tests and agents). */
+    function stats() {
+        const model = state.model;
+        if (!model) return null;
+        let triples = 0;
+        let links = 0;
+        let literals = 0;
+        let described = 0;
+        let referenced = 0;
+        const preds = new Set();
+        const byType = new Map();
+        model.nodes.forEach(node => {
+            if (node.definitions === 0 && node.props.size === 0 && node.types.length === 0) { referenced += 1; return; }
+            described += 1;
+            triples += node.types.length;
+            node.types.forEach(t => byType.set(t, (byType.get(t) || 0) + 1));
+            if (!node.types.length) byType.set("", (byType.get("") || 0) + 1);
+            node.props.forEach((values, pred) => {
+                preds.add(pred);
+                values.forEach(v => {
+                    if (v.kind === "list") { triples += Math.max(1, v.items.length); links += 1; } else if (v.kind === "iri") { triples += 1; links += 1; } else { triples += 1; literals += 1; }
+                });
+            });
+        });
+        const label = iri => (iri ? JsonLd.compactIri(model.context, iri, { vocab: true }) : "untyped");
+        const types = [...byType.entries()].sort((a, b) => b[1] - a[1]).map(([iri, n]) => ({ iri, label: label(iri), count: n }));
+        const problems = state.problems || [];
+        return {
+            name: state.fileName,
+            triples,
+            graphs: namedGraphs(state.doc),
+            nodes: described,
+            references: referenced,
+            properties: preds.size,
+            links,
+            literals,
+            types,
+            terms: types.filter(t => RDF_TYPE_HINT.test(t.iri)).reduce((s, t) => s + t.count, 0),
+            errors: problems.filter(p => p.severity === "error").length,
+            warnings: problems.filter(p => p.severity === "warning").length,
+        };
+    }
+
+    const plural = (n, one, many) => `${n.toLocaleString()} ${n === 1 ? one : many || `${one}s`}`;
+
+    function statParts(s) {
+        const parts = [
+            [s.name, "name"],
+            [plural(s.triples, "triple"), "num"],
+            [s.graphs ? `default graph + ${plural(s.graphs, "named graph")}` : "1 graph (no named graphs)", ""],
+            [`${plural(s.nodes, "node")} described${s.references ? `, ${plural(s.references, "more")} only referenced` : ""}`, ""],
+            [`${plural(s.properties, "property", "properties")}: ${plural(s.links, "link")}, ${plural(s.literals, "value")}`, ""],
+        ];
+        if (s.types.length) parts.push([`by type: ${s.types.slice(0, 10).map(t => `${t.label} ${t.count.toLocaleString()}`).join(" · ")}${s.types.length > 10 ? ` · +${s.types.length - 10} more types` : ""}`, "types"]);
+        parts.push([s.errors || s.warnings ? `${plural(s.errors, "error")}, ${plural(s.warnings, "warning")}` : "no problems found", s.errors ? "bad" : ""]);
+        const collab = app.getCollab && app.getCollab();
+        if (collab && collab.ctrl && collab.ctrl.doc()) {
+            const here = new Set(collab.ctrl.others().map(o => o.user.id)).size;
+            parts.push([`shared room “${collab.ctrl.doc().title}”: ${plural(here, "person", "people")} here`, ""]);
+        }
+        return parts;
+    }
+
+    let lastLine = "";
+    function updateBanner() {
+        const s = stats();
+        const banner = document.getElementById("marquee-banner");
+        if (!s || !banner) return;
+        const parts = statParts(s);
+        const line = parts.map(p => p[0]).join("|");
+        if (line === lastLine) return;
+        lastLine = line;
+        banner.querySelectorAll(".marquee-track").forEach(track => {
+            const dark = track.classList.contains("marquee-dark");
+            const sep = () => el("span", "marquee-sep", dark ? "::" : "◆");
+            track.innerHTML = "";
+            track.classList.add("marquee-stats");
+            // The same message end to end, enough times to fill the banner twice over:
+            // moving by half the track starts it again unseen, so the line never runs out.
+            const makeRun = copy => {
+                const run = el("span", "marquee-run");
+                if (copy) run.setAttribute("aria-hidden", "true");
+                run.appendChild(el("strong", "", dark ? ">_ JSON-LD Explorer" : "JSON-LD Explorer"));
+                run.appendChild(sep());
+                parts.forEach(([text, cls]) => {
+                    run.appendChild(el("span", cls ? `marquee-stat ${cls}` : "marquee-stat", dark && cls === "name" ? `[${text}]` : text));
+                    run.appendChild(sep());
+                });
+                run.appendChild(document.createTextNode("Built by "));
+                const a = el("a", "marquee-link", "@caviri");
+                a.href = "https://github.com/caviri";
+                a.target = "_blank";
+                a.rel = "noopener noreferrer";
+                run.appendChild(a);
+                run.appendChild(sep());
+                return run;
+            };
+            const first = makeRun(0);
+            track.appendChild(first);
+            const width = first.offsetWidth;   // 0 while this theme's track is hidden
+            const perHalf = width ? Math.max(1, Math.ceil(banner.clientWidth / width)) : Math.max(1, Math.ceil(260 / Math.max(40, line.length)));
+            for (let copy = 1; copy < perHalf * 2; copy++) track.appendChild(makeRun(copy));
+            // The same reading speed whatever the length.
+            track.style.animationDuration = `${Math.max(20, Math.round((line.length * perHalf) / 6))}s`;
+        });
+    }
+
+    return { open, close, isOpen: () => Boolean(overlay), wantsStart, remember, library: readIndex, forget, stats, updateBanner, tools: () => toolList().map(t => ({ title: t[1], what: t[2] })) };
+}

@@ -20,6 +20,7 @@
     <link rel="stylesheet" href="css/workbench.css">
     <link rel="stylesheet" href="css/responsive.css">
     <link rel="stylesheet" href="css/collab.css">
+    <link rel="stylesheet" href="css/tour.css">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/javascript/javascript.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/sparql/sparql.min.js"></script>
@@ -417,6 +418,7 @@
                 <li><span class="feature-icon">👥</span><div><span class="feature-title">Live collaboration</span> — with a collaboration server (Docker or a Hugging Face Space; paste its address in 👥 Together), several people edit the same graph at once: rooms and invitations, presence, a log of who changed which node, versions, and Ctrl+Z for your own changes only.</div></li>
                 <li><span class="feature-icon">↩</span><div><span class="feature-title">Undo</span> — every edit from the workbench is undoable with <span class="kbd">Ctrl</span>+<span class="kbd">Z</span> in the editor; your work is autosaved in this browser.</div></li>
             </ul>
+            <button id="info-tour-btn" type="button" title="A step-by-step look at what you can do here">Take the tour</button>
             <button id="info-dismiss-btn" class="modal-primary" type="button">Got it!</button>
         </div>
     </div>
@@ -486,7 +488,9 @@
     <script src="js/io.js"></script>
     <script src="js/diagram.js"></script>
     <script src="js/canvas.js"></script>
+    <script src="js/tour.js"></script>
     <script src="js/webmcp.js"></script>
+    <script src="js/welcome.js"></script>
     <script src="js/collab-boot.js"></script>
     <script src="js/app.js"></script>
 

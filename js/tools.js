@@ -62,6 +62,14 @@ function createTools(app) {
         verify.disabled = Boolean(rdfCheck && rdfCheck.running);
         verify.addEventListener("click", runRdfCheck);
         bar.appendChild(verify);
+        const problemNodes = [...new Set(problems.map(p => p.nodeId).filter(Boolean))];
+        if (problemNodes.length) {
+            const all = el("button", "tool-btn", "Show all on the graph");
+            all.type = "button";
+            all.title = `Zoom over the ${problemNodes.length} node${problemNodes.length === 1 ? "" : "s"} with a problem and highlight them`;
+            all.addEventListener("click", () => app.showOnGraph(problemNodes, { color: "#ef4444" }));
+            bar.appendChild(all);
+        }
         problemsRoot.appendChild(bar);
 
         if (rdfCheck && !rdfCheck.running) {
@@ -84,7 +92,7 @@ function createTools(app) {
             if (p.nodeId || p.find) {
                 const show = el("button", "wb-mini-btn", "Show");
                 show.type = "button";
-                show.addEventListener("click", () => app.revealProblem(p));
+                show.addEventListener("click", () => { app.revealProblem(p); if (p.nodeId) app.showOnGraph([p.nodeId], { color: p.severity === "error" ? "#ef4444" : "#f59e0b" }); });
                 actions.appendChild(show);
             }
             (p.fixes || []).forEach(fix => {
@@ -199,6 +207,17 @@ function createTools(app) {
             const info = el("div", "tool-status");
             if (env.kind === "select") {
                 info.textContent = `${env.rows.length} row${env.rows.length === 1 ? "" : "s"} · ${ms.toFixed(1)} ms${reason ? " · with reasoning" : ""}`;
+                // The nodes the answer names: zoom over all of them and highlight them.
+                const found = new Set();
+                env.rows.slice(0, 2000).forEach(row => env.vars.forEach(v => { if (row[v] !== undefined) { const t = compactTerm(row[v]); if (t.iri && app.hasNode(t.iri)) found.add(t.iri); } }));
+                if (found.size) {
+                    const all = el("button", "wb-mini-btn primary", `Show ${found.size} node${found.size === 1 ? "" : "s"} on the graph`);
+                    all.type = "button";
+                    all.title = "Zoom over every node in the results and highlight them";
+                    all.addEventListener("click", () => app.showOnGraph([...found]));
+                    info.appendChild(document.createTextNode("  "));
+                    info.appendChild(all);
+                }
                 sparqlResults.appendChild(info);
                 sparqlResults.appendChild(resultTable(env.vars, env.rows));
             } else if (env.kind === "ask") {
@@ -251,7 +270,7 @@ function createTools(app) {
                     td.title = row[v];
                     if (term.iri && app.hasNode(term.iri)) {
                         td.classList.add("cell-link");
-                        td.addEventListener("click", () => app.selectNode(term.iri));
+                        td.addEventListener("click", () => app.showOnGraph([term.iri]));
                     }
                 }
                 tr.appendChild(td);
@@ -424,6 +443,15 @@ function createTools(app) {
             head.textContent = report.conforms
                 ? `Conforms. ${report.targets.size} focus node${report.targets.size === 1 ? "" : "s"} checked.`
                 : `Does not conform: ${report.results.length} result${report.results.length === 1 ? "" : "s"} (${violations} violation${violations === 1 ? "" : "s"}) on ${new Set(report.results.map(r => r.focusNode)).size} node(s).`;
+            const focusNodes = [...new Set(report.results.map(r => r.focusNode))];
+            if (focusNodes.some(id => app.hasNode(id))) {
+                const all = el("button", "wb-mini-btn primary", "Show all on the graph");
+                all.type = "button";
+                all.title = "Zoom over every node with a result and highlight them";
+                all.addEventListener("click", () => app.showOnGraph(focusNodes, { color: "#ef4444" }));
+                head.appendChild(document.createTextNode("  "));
+                head.appendChild(all);
+            }
             shaclResults.appendChild(head);
             if (report.results.length) shaclResults.appendChild(shaclTable(report.results, model));
             const short = v => (v ? JsonLd.compactIri(model.context, String(v).replace(/^<|>$/g, "")) : null);
@@ -470,7 +498,7 @@ function createTools(app) {
             const tr = el("tr");
             const focus = el("td", app.hasNode(r.focusNode) ? "cell-link" : "", short(r.focusNode));
             focus.title = r.focusNode;
-            if (app.hasNode(r.focusNode)) focus.addEventListener("click", () => app.selectNode(r.focusNode));
+            if (app.hasNode(r.focusNode)) focus.addEventListener("click", () => app.showOnGraph([r.focusNode], { color: "#ef4444" }));
             tr.appendChild(focus);
             tr.appendChild(el("td", "", r.resultPath ? short(r.resultPath) : ""));
             tr.appendChild(el("td", "", JsonLd.localName(r.sourceConstraintComponent || "").replace(/ConstraintComponent$/, "")));

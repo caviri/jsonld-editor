@@ -912,6 +912,48 @@ function createAgentTools(app) {
             },
         },
 
+        {
+            name: "get_people_and_selections",
+            title: "Who is here and what they have selected",
+            description: "Says who your user is (the person in whose browser you are running: `me`) and which nodes they have selected on the graph, all of them when several are selected. In a shared session it also lists every other person in the room with the nodes each one has selected, the node they are looking at or editing in the source, and their view. Use it to resolve \"this node\", \"these\", \"what I selected\" or \"what Ana is looking at\".",
+            inputSchema: { type: "object", properties: {} },
+            annotations: { readOnlyHint: true, untrustedContentHint: true },
+            run: () => {
+                const describe = iri => {
+                    const n = model().nodes.get(iri);
+                    return { id: compactNode(iri), iri, types: n ? n.types.map(compact) : [] };
+                };
+                const mine = app.getSelectedNodes().map(describe);
+                const collab = app.getCollab && app.getCollab();
+                const ctrl = collab && collab.ctrl && collab.ctrl.doc() ? collab.ctrl : null;
+                if (!ctrl) return ok({ shared: false, me: { name: null, isMe: true, selected: mine, view: app.getView() }, others: [], note: "Not a shared session: your user works alone." });
+                const meUser = ctrl.user();
+                const others = [];
+                const seen = new Set();
+                ctrl.others().forEach(o => {
+                    // One entry per browser tab; my user's other tabs are marked as mine.
+                    if (o.self || seen.has(o.clientId)) return;
+                    seen.add(o.clientId);
+                    others.push({
+                        name: o.user.name,
+                        isMe: false,
+                        sameUserAsMe: o.user.id === meUser.id,
+                        selected: (o.sel || []).map(describe),
+                        lookingAt: o.focus ? compactNode(o.focus) : null,
+                        editingInSource: o.editing ? compactNode(o.editing) : null,
+                        typing: Boolean(o.typing),
+                        view: o.view || null,
+                    });
+                });
+                return ok({
+                    shared: true,
+                    room: { id: ctrl.doc().id, title: ctrl.doc().title },
+                    me: { name: meUser.name, isMe: true, guest: ctrl.isGuest(), selected: mine, view: app.getView() },
+                    others,
+                });
+            },
+        },
+
         // ── Edit ──
         {
             name: "create_class",

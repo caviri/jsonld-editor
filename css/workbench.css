@@ -2647,3 +2647,159 @@ body.resizing-x .CodeMirror {
 #agent-caption.busy { background: #4f46e5; }
 #agent-caption.done { background: #15803d; }
 #agent-caption.failed { background: #b91c1c; }
+
+/* ── Data & tools in its own window ── */
+.panel-popout-btn {
+    margin-left: auto;
+    margin-right: 10px;
+    width: 26px;
+    height: 24px;
+    border: 1px solid var(--border-default);
+    border-radius: 6px;
+    background: var(--bg-surface);
+    color: var(--text-secondary);
+    font-size: 14px;
+    line-height: 1;
+    cursor: pointer;
+}
+.panel-popout-btn:hover { background: var(--bg-hover); color: var(--text-heading); }
+.panel-popout-btn.blocked { border-color: var(--error-border, #ef4444); color: var(--error-text, #b91c1c); }
+#data-panel-placeholder {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    padding: 8px 20px;
+    font-size: 12px;
+    color: var(--text-secondary);
+    background: var(--bg-surface-alt);
+    border-top: 1px solid var(--border-default);
+}
+#data-panel-placeholder span { margin-right: auto; }
+body.tools-window { margin: 0; height: 100vh; overflow: hidden; background: var(--bg-surface); }
+body.tools-window #data-panel {
+    position: fixed;
+    inset: 0;
+    height: auto !important;
+    max-height: none !important;
+    display: flex;
+    flex-direction: column;
+    border: 0;
+}
+body.tools-window #data-panel-content { flex: 1; min-height: 0; height: auto !important; max-height: none !important; }
+body.tools-window #data-panel-resize,
+body.tools-window #data-panel-toggle { display: none; }
+body.tools-window #data-panel-header { cursor: default; }
+
+/* ── The banner: the document's numbers as one continuous line (js/welcome.js) ── */
+#marquee-banner .marquee-track.marquee-stats {
+    padding-left: 0;
+    animation-name: marquee-loop;
+}
+/* The message is there twice: moving by half its width starts it again unseen. */
+@keyframes marquee-loop {
+    from { transform: translateX(0); }
+    to { transform: translateX(-50%); }
+}
+.marquee-run { display: inline-block; }
+.marquee-stat.name { font-weight: 700; }
+.marquee-stat.num { font-weight: 700; color: var(--marquee-highlight); }
+.marquee-stat.bad { color: #ef4444; font-weight: 700; }
+@media (prefers-reduced-motion: reduce) {
+    #marquee-banner .marquee-track.marquee-stats { animation: none; }
+}
+
+/* ── Welcome page ── */
+.welcome-home-btn {
+    margin-left: 8px;
+    padding: 0 4px;
+    border: 0;
+    background: none;
+    font-size: 14px;
+    cursor: pointer;
+    vertical-align: middle;
+    opacity: 0.75;
+}
+.welcome-home-btn:hover { opacity: 1; }
+.modal.welcome {
+    width: min(1080px, calc(100vw - 32px));
+    max-width: none;
+    max-height: calc(100vh - 48px);
+    overflow-y: auto;
+    padding: 24px 28px 16px;
+}
+.welcome-head { display: flex; gap: 16px; align-items: flex-start; justify-content: space-between; margin-bottom: 6px; }
+.welcome-head h2 { margin: 0 0 4px; }
+.welcome-head .wb-btn { flex-shrink: 0; }
+.welcome-cols { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 28px; }
+.welcome-section { margin-top: 16px; }
+.welcome-section h3 { margin: 0 0 4px; font-size: 13px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-secondary); }
+.welcome-note { margin: 0 0 8px; font-size: 12px; color: var(--text-secondary); }
+.welcome-empty { margin: 0; font-size: 12px; color: var(--text-secondary); font-style: italic; }
+.welcome-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; }
+.welcome-card {
+    position: relative;
+    border: 1px solid var(--border-default);
+    border-radius: 10px;
+    background: var(--bg-surface);
+}
+.welcome-card:hover { border-color: var(--accent-border); background: var(--bg-hover); }
+.welcome-card.current { border-color: var(--accent-border); background: var(--accent-bg); }
+.welcome-card-main {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    width: 100%;
+    padding: 9px 12px;
+    border: 0;
+    background: none;
+    color: var(--text-primary, inherit);
+    font: inherit;
+    font-size: 12px;
+    text-align: left;
+    cursor: pointer;
+}
+.welcome-card-main strong { font-size: 13px; color: var(--text-heading); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-right: 18px; }
+.welcome-card-sub { color: var(--text-secondary); }
+.welcome-card-meta { color: var(--text-secondary); font-size: 11px; opacity: 0.85; }
+.welcome-card-del {
+    position: absolute;
+    top: 5px;
+    right: 5px;
+    border: 0;
+    border-radius: 6px;
+    background: none;
+    color: var(--text-secondary);
+    font-size: 11px;
+    padding: 2px 5px;
+    cursor: pointer;
+}
+.welcome-card-del:hover, .welcome-card-del.confirm { background: var(--error, #ef4444); color: #fff; }
+.welcome-actions { display: flex; gap: 8px; margin-top: 8px; }
+.welcome-connect { display: flex; gap: 8px; }
+.welcome-connect .wb-input { flex: 1; min-width: 0; }
+.welcome-tools { display: flex; flex-direction: column; gap: 2px; }
+.welcome-tool {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+    padding: 6px 8px;
+    border: 0;
+    border-radius: 8px;
+    background: none;
+    color: var(--text-primary, inherit);
+    font: inherit;
+    font-size: 12px;
+    text-align: left;
+    cursor: pointer;
+}
+.welcome-tool:hover { background: var(--bg-hover); }
+.welcome-tool-icon { width: 22px; text-align: center; flex-shrink: 0; font-size: 14px; }
+.welcome-tool-text { display: flex; flex-direction: column; }
+.welcome-tool-text strong { color: var(--text-heading); }
+.welcome-tool-text span { color: var(--text-secondary); }
+.welcome-foot { display: block; margin-top: 16px; padding-top: 10px; border-top: 1px solid var(--border-default); font-size: 12px; color: var(--text-secondary); cursor: pointer; }
+@media (max-width: 760px) {
+    .welcome-cols { grid-template-columns: 1fr; gap: 0; }
+    .modal.welcome { padding: 16px; }
+    .welcome-head { flex-direction: column; }
+}

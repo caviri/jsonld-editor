@@ -302,6 +302,8 @@
         autosaveTimer = setTimeout(() => {
             try {
                 if (state.text.length < 4_000_000) localStorage.setItem(AUTOSAVE_KEY, JSON.stringify({ text: state.text, name: state.fileName, savedAt: new Date().toISOString() }));
+                // "Your graphs" on the welcome page: the last version of each name.
+                if (welcome) welcome.remember(state.text, state.fileName);
             } catch (_) { /* storage blocked or full */ }
         }, 800);
     }
@@ -332,6 +334,7 @@
         updateViewLabel();
         if (diagram && diagram.isActive()) diagram.render({ keepView: opts.keepPositions, keepPositions: opts.keepPositions });
         highlightShacl();
+        if (welcome) welcome.updateBanner();
         if (canvas) canvas.afterRender({ remote: Boolean(opts.remote) });
         if (collab) collab.afterRender();
     }
@@ -345,6 +348,7 @@
         if (!state.model) return;
         state.problems = lintModel(state.model, vocab);
         tools.setProblems(state.problems);
+        if (welcome) welcome.updateBanner();
         if (editor.getFormat() === "ttl") { editor.setProblems([]); return; }
         const marks = [];
         state.problems.forEach(p => {
@@ -884,6 +888,44 @@
         }, 380);
     }
 
+    /**
+     * Show a finding on the graph: select its nodes, zoom so that all of them are in
+     * view, and pulse a ring around each. Used by the rows and "Show all" buttons of
+     * Problems, SPARQL results and SHACL results. Returns how many nodes were shown.
+     */
+    function showOnGraph(ids, opts = {}) {
+        let list = [...new Set((ids || []).filter(id => id && graph.hasNode(id)))];
+        if (!list.length && state.view !== "instances" && !state.preview && (ids || []).length) {
+            // The nodes of a finding are instances: they are not in the schema view.
+            setView("instances");
+            list = [...new Set(ids.filter(id => id && graph.hasNode(id)))];
+        }
+        if (!list.length) { notify("These nodes are not in the current view (hidden by a filter, or not drawn).", "info"); return 0; }
+        if (diagram && diagram.isActive()) { diagram.focusOn(list[0]); ui.selectNode(list[0]); return list.length; }
+        ui.selectNode(list[0]);
+        list.slice(1, 200).forEach(id => ui.selectNode(id, { additive: true }));
+        // Zoom over all of them, with some room around.
+        let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity;
+        list.forEach(id => {
+            const d = sigmaInstance.getNodeDisplayData(id);
+            if (!d) return;
+            x0 = Math.min(x0, d.x); x1 = Math.max(x1, d.x); y0 = Math.min(y0, d.y); y1 = Math.max(y1, d.y);
+        });
+        if (Number.isFinite(x0)) {
+            const ratio = Math.max(0.22, Math.min(1.2, Math.max(x1 - x0, y1 - y0) * 2));
+            sigmaInstance.getCamera().animate({ x: (x0 + x1) / 2, y: (y0 + y1) / 2, ratio }, { duration: 500 });
+        }
+        if (canvas) {
+            const color = opts.color || "#f59e0b";
+            const ring = () => list.slice(0, 60).forEach(id => canvas.pulse(id, color));
+            // Once while the view moves, and again when it has arrived.
+            ring();
+            setTimeout(ring, 650);
+            setTimeout(ring, 1300);
+        }
+        return list.length;
+    }
+
     /** After a SHACL run: rings on the nodes that were checked (green: conform, red: do not), the
      *  properties at fault named under the node, and their links drawn in red. */
     function highlightShacl() {
@@ -1131,6 +1173,7 @@
     // ── App API for modules ──────────────────
     let workbench = null;
     let canvas = null;
+    let welcome = null;
     let diagram = null;
     const app = {
         vocab,
@@ -1179,6 +1222,7 @@
         previewConstruct,
         exitPreview,
         isPreview: () => Boolean(state.preview),
+        showOnGraph,
         /** Open the workbench's Find with a query (the agent tools show what they search for). */
         findTerms: opts => workbench.findTerms(opts),
         /** Show SPARQL or SHACL as a section of the source editor ("sparql", "shacl"), or the text again (null). */
@@ -1209,6 +1253,10 @@
     app.io = io;
     ui.onSelectionChange((id, ids) => diagram.onSelection(id, ids));
     ui.onFiltersChange(() => { if (diagram.isActive()) diagram.render({ keepView: true }); });
+
+    // The welcome page and the statistics banner (js/welcome.js).
+    welcome = createWelcome(app, { io, state, notify });
+    app.welcome = welcome;
 
     // What the mouse does on the graph: tools, drawing, the right-click menu (js/canvas.js).
     canvas = createCanvasTools({ app, graph, sigma: sigmaInstance, ui, state, notify });
@@ -1618,7 +1666,14 @@
     if (!collab && (!src || editor.getJsonldText() !== initialText)) {
         loadText(initialText, initialName);
     }
-    if (restored) {
+    // The guided tour for newcomers (js/tour.js): the welcome page's "Guided tour", or ℹ → Take the tour.
+    // Created before the welcome page opens, which lists it.
+    const tour = createTour(app);
+    app.tour = tour;
+
+    // A visit starts on the welcome page (not in a shared session, nor when a link names a document).
+    if (!collab && !src && welcome.wantsStart()) welcome.open();
+    if (restored && !welcome.isOpen()) {
         const when = restored.savedAt ? new Date(restored.savedAt).toLocaleString() : "earlier";
         notify(`Restored your last session (${restored.name || "document"}, saved ${when}). New ▾ → Open Pulse sample reloads the sample.`, "info");
     }
@@ -1631,5 +1686,5 @@
     agents.register();
 
     // Expose for debugging in the console.
-    window.jsonldEditor = { app, state, vocab, Rete, JsonLd, sigma: sigmaInstance, graph, agents };
+    window.jsonldEditor = { app, state, vocab, Rete, JsonLd, sigma: sigmaInstance, graph, agents, tour };
 })();

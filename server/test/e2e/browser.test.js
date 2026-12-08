@@ -316,11 +316,15 @@ test("the static editor (another site) connects to the server by its address", {
         await until(dana, () => window.jsonldEditor && jsonldEditor.state.model);
         assert.equal(await dana.evaluate(() => jsonldEditor.app.getCollab()), null, "alone until a server is given");
 
+        // The welcome page offers to connect; a wrong address is reported there.
+        await dana.waitForSelector("#welcome-overlay .welcome-connect input");
+        await dana.type(".welcome-connect input", "http://127.0.0.1:1/");
+        await dana.click(".welcome-connect button[type=submit]");
+        await until(dana, () => /No collaboration server answered/.test(document.querySelector("#welcome-overlay .collab-error").textContent), null, 30000);
+        // The same from the 👥 Together button of the editor.
+        await dana.click("#welcome-overlay .welcome-head .primary");
         await dana.click("#collab-connect-btn");
         await dana.waitForSelector(".collab-connect input");
-        await dana.type(".collab-connect input", "http://127.0.0.1:1/");
-        await dana.click(".collab-connect button[type=submit]");
-        await until(dana, () => /No collaboration server answered/.test(document.querySelector(".collab-connect .collab-error").textContent), null, 30000);
         await dana.$eval(".collab-connect input", i => { i.value = ""; });
         await dana.type(".collab-connect input", base);
         await Promise.all([dana.waitForNavigation({ waitUntil: "domcontentloaded" }), dana.click(".collab-connect button[type=submit]")]);

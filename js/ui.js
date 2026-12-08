@@ -566,8 +566,8 @@ function createUI(graph, sigmaInstance, layoutManager, editorModule) {
 
     /** Mark a table row as selected; `keep` leaves other selected rows (multi-select). */
     function highlightTableRow(nodeId, keep = false) {
-        if (!keep) document.querySelectorAll(".data-table tr.selected").forEach(row => row.classList.remove("selected"));
-        const rows = document.querySelectorAll(".data-table tr[data-node-id]");
+        if (!keep) dataPanel.querySelectorAll(".data-table tr.selected").forEach(row => row.classList.remove("selected"));
+        const rows = dataPanel.querySelectorAll(".data-table tr[data-node-id]");
         for (const row of rows) {
             if (row.dataset.nodeId === nodeId) {
                 row.classList.add("selected");
@@ -578,7 +578,7 @@ function createUI(graph, sigmaInstance, layoutManager, editorModule) {
     }
 
     function clearTableSelection() {
-        document.querySelectorAll(".data-table tr.selected").forEach(row => row.classList.remove("selected"));
+        dataPanel.querySelectorAll(".data-table tr.selected").forEach(row => row.classList.remove("selected"));
     }
 
     /** The classes (types) of the graph, each with its colour and count: click one for its table. */
@@ -623,7 +623,7 @@ function createUI(graph, sigmaInstance, layoutManager, editorModule) {
     function switchTab(type) {
         activeDataTab = type;
         if (nodesByType[type]) showTypeTab(type);
-        document.querySelectorAll(".data-tab").forEach(tab => {
+        dataPanel.querySelectorAll(".data-tab").forEach(tab => {
             tab.classList.toggle("active", tab.dataset.type === type);
         });
         const tool = toolTabs.find(t => t.id === type);
@@ -1023,7 +1023,7 @@ function createUI(graph, sigmaInstance, layoutManager, editorModule) {
             header.addEventListener("click", () => header.closest(".sidebar-section").classList.toggle("collapsed"));
         });
         dataPanelHeader.addEventListener("click", e => {
-            if (e.target.closest("button")) return;
+            if (e.target.closest("button") || toolsWindow) return;
             dataPanel.classList.toggle("collapsed");
         });
 
@@ -1053,6 +1053,102 @@ function createUI(graph, sigmaInstance, layoutManager, editorModule) {
         });
         document.getElementById("info-btn").addEventListener("click", () => infoOverlay.classList.remove("hidden"));
     }
+
+    // ── Data & tools in its own window ──
+    // The panel itself (not a copy) moves to a small window of this page, so
+    // everything in it keeps working: tables select nodes here, queries run on
+    // this document. Closing that window, or this page, brings it back.
+
+    let toolsWindow = null;
+    let toolsPlaceholder = null;
+    let themeObserver = null;
+    const popOutBtn = document.createElement("button");
+    popOutBtn.type = "button";
+    popOutBtn.id = "data-panel-popout";
+    popOutBtn.className = "panel-popout-btn";
+    popOutBtn.textContent = "⧉";
+    popOutBtn.title = "Open Data & tools in its own window";
+    popOutBtn.setAttribute("aria-label", popOutBtn.title);
+    dataPanelHeader.insertBefore(popOutBtn, document.getElementById("data-panel-toggle"));
+    popOutBtn.addEventListener("click", e => { e.stopPropagation(); if (toolsWindow) dockDataPanel(); else popOutDataPanel(); });
+
+    function popOutDataPanel() {
+        if (toolsWindow) { toolsWindow.focus(); return true; }
+        const w = window.open("", "jsonld-editor-tools", "popup=yes,width=1100,height=720");
+        if (!w) {
+            popOutBtn.title = "The browser blocked the new window: allow pop-ups for this site, then try again.";
+            popOutBtn.classList.add("blocked");
+            return false;
+        }
+        popOutBtn.classList.remove("blocked");
+        const d = w.document;
+        d.open();
+        d.write("<!doctype html><html><head><meta charset='utf-8'><title>Data & tools — JSON-LD Explorer</title></head><body class='tools-window'></body></html>");
+        d.close();
+        // The same styles and theme as this page.
+        document.querySelectorAll('link[rel="stylesheet"], style').forEach(node => {
+            const copy = d.importNode(node, true);
+            if (copy.tagName === "LINK") copy.href = node.href;
+            d.head.appendChild(copy);
+        });
+        const syncTheme = () => {
+            [...document.documentElement.attributes].forEach(a => d.documentElement.setAttribute(a.name, a.value));
+            d.body.className = `tools-window ${document.body.className}`;
+        };
+        syncTheme();
+        themeObserver = new MutationObserver(syncTheme);
+        themeObserver.observe(document.documentElement, { attributes: true });
+        themeObserver.observe(document.body, { attributes: true, attributeFilter: ["class"] });
+
+        toolsPlaceholder = document.createElement("div");
+        toolsPlaceholder.id = "data-panel-placeholder";
+        const text = document.createElement("span");
+        text.textContent = "📊 Data & tools is open in its own window.";
+        const back = document.createElement("button");
+        back.type = "button";
+        back.className = "tool-btn";
+        back.textContent = "Bring it back";
+        back.addEventListener("click", dockDataPanel);
+        const show = document.createElement("button");
+        show.type = "button";
+        show.className = "tool-btn";
+        show.textContent = "Show the window";
+        show.addEventListener("click", () => { if (toolsWindow) toolsWindow.focus(); });
+        toolsPlaceholder.append(text, show, back);
+        dataPanel.parentNode.insertBefore(toolsPlaceholder, dataPanel);
+
+        dataPanel.dataset.wasCollapsed = dataPanel.classList.contains("collapsed") ? "1" : "";
+        dataPanel.classList.remove("collapsed");
+        d.body.appendChild(d.adoptNode(dataPanel));
+        toolsWindow = w;
+        popOutBtn.textContent = "⤵";
+        popOutBtn.title = "Bring Data & tools back into the page";
+        w.addEventListener("pagehide", () => { if (toolsWindow === w) dockDataPanel(); });
+        if (activeDataTab) switchTab(activeDataTab);
+        setTimeout(() => sigmaInstance.refresh(), 50);
+        return true;
+    }
+
+    function dockDataPanel() {
+        const w = toolsWindow;
+        if (!w) return;
+        toolsWindow = null;
+        if (themeObserver) { themeObserver.disconnect(); themeObserver = null; }
+        document.adoptNode(dataPanel);
+        if (toolsPlaceholder && toolsPlaceholder.parentNode) {
+            toolsPlaceholder.parentNode.insertBefore(dataPanel, toolsPlaceholder);
+            toolsPlaceholder.remove();
+        }
+        toolsPlaceholder = null;
+        dataPanel.classList.toggle("collapsed", dataPanel.dataset.wasCollapsed === "1");
+        popOutBtn.textContent = "⧉";
+        popOutBtn.title = "Open Data & tools in its own window";
+        try { w.close(); } catch (_) { /* already closed */ }
+        if (activeDataTab) switchTab(activeDataTab);
+        setTimeout(() => sigmaInstance.refresh(), 50);
+    }
+    // Leaving the page takes the tools window with it.
+    window.addEventListener("pagehide", () => { if (toolsWindow) { try { toolsWindow.close(); } catch (_) { /* gone */ } } });
 
     function setDragMode(on) {
         dragModeEnabled = Boolean(on);
@@ -1091,6 +1187,10 @@ function createUI(graph, sigmaInstance, layoutManager, editorModule) {
         setNodeActions: (provider, handler) => { nodeActionsProvider = provider; nodeActionHandler = handler; },
         nodeActions: id => (graph.hasNode(id) ? nodeActionsProvider(id, graph.getNodeAttributes(id)) || [] : []),
         runNodeAction: (actionId, id) => { if (graph.hasNode(id)) nodeActionHandler(actionId, id, graph.getNodeAttributes(id)); },
+        popOutDataPanel,
+        dockDataPanel,
+        isDataPanelPoppedOut: () => Boolean(toolsWindow),
+        dataPanelWindow: () => toolsWindow,
         setDragMode,
         isDragMode: () => dragModeEnabled,
         draggedNode: () => (isDragging ? draggedNode : null),
