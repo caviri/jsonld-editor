@@ -72,6 +72,8 @@ export async function startCollab(host, config) {
     const LAST_DOC_KEY = `jsonld-editor:collab-last-doc${suffix}`;
     const startParams = new URLSearchParams(location.search);
     let inviteToken = startParams.get("invite");   // a guest link: no password, one room
+    // The password typed with the server's address (👥 Together): only the name is asked.
+    let givenPassword = config.server && window.CollabBoot && window.CollabBoot.takePassword ? window.CollabBoot.takePassword(config.server) : null;
     let session = readJson(SESSION_KEY);
     // A guest of one room who opens a guest link signs in with that link.
     if (inviteToken && session && session.user && session.user.scope) session = null;
@@ -113,12 +115,15 @@ export async function startCollab(host, config) {
         let error = null;
         for (;;) {
             const invited = Boolean(inviteToken && config.auth);
-            const form = await ui.showLogin({ title: config.title, auth: config.auth && !invited, invited, server: config.server ? new URL(config.server).host : null, error, last: (readJson(SESSION_KEY) || {}).user || session && session.user });
+            const known = Boolean(givenPassword) && config.auth && !invited;
+            const form = await ui.showLogin({ title: config.title, auth: config.auth && !invited && !known, invited, server: config.server ? new URL(config.server).host : null, error, last: (readJson(SESSION_KEY) || {}).user || session && session.user });
             if (form === "__leave") { window.CollabBoot.disconnect(); return new Promise(() => {}); }
             try {
-                await signIn(form, invited ? inviteToken : null);
+                await signIn(known ? Object.assign({}, form, { password: givenPassword }) : form, invited ? inviteToken : null);
+                givenPassword = null;
                 return;
             } catch (err) {
+                if (known && err.status === 401) givenPassword = null; // wrong after all: ask for it
                 error = err.message;
                 if (invited && err.status === 401) inviteToken = null; // expired: the password still works
             }
@@ -440,7 +445,7 @@ export async function startCollab(host, config) {
                 others().forEach(o => { if (!o.self && o.user.id !== session.user.id && !seen.has(o.user.id)) seen.set(o.user.id, { name: o.user.name, color: o.user.color }); });
                 return [...seen.values()];
             },
-            strokes: () => ink.toArray().filter(s => s && typeof s === "object" && Array.isArray(s.pts)),
+            strokes: () => ink.toArray().filter(s => s && typeof s === "object" && (Array.isArray(s.pts) || (s.t === "text" && typeof s.text === "string"))),
             addStroke: live(s => c.ydoc.transact(() => ink.push([Object.assign({}, s, { by: session.user.name })]), CANVAS)),
             removeStrokes: live(ids => c.ydoc.transact(() => {
                 for (let i = ink.length - 1; i >= 0; i--) { const s = ink.get(i); if (s && ids.includes(s.id)) ink.delete(i, 1); }

@@ -324,15 +324,22 @@ test("the static editor (another site) connects to the server by its address", {
         // The same from the 👥 Together button of the editor.
         await dana.click("#welcome-overlay .welcome-head .primary");
         await dana.click("#collab-connect-btn");
-        await dana.waitForSelector(".collab-connect input");
-        await dana.$eval(".collab-connect input", i => { i.value = ""; });
-        await dana.type(".collab-connect input", base);
+        await dana.waitForSelector(".collab-connect input[type=text]");
+        await dana.$eval(".collab-connect input[type=text]", i => { i.value = ""; });
+        await dana.type(".collab-connect input[type=text]", base);
+        // The password goes in with the address: a wrong one is refused here, before anything reloads.
+        await dana.type(".collab-connect input[type=password]", "nope");
+        await dana.click(".collab-connect button[type=submit]");
+        await until(dana, () => /Wrong password/.test(document.querySelector(".collab-connect .collab-error").textContent), null, 30000);
+        await dana.$eval(".collab-connect input[type=password]", i => { i.value = ""; });
+        await dana.type(".collab-connect input[type=password]", "pw");
         await Promise.all([dana.waitForNavigation({ waitUntil: "domcontentloaded" }), dana.click(".collab-connect button[type=submit]")]);
 
         await dana.waitForSelector(".collab-login input[type=text]");
         assert.match(await dana.$eval(".collab-server-line", e => e.textContent), new RegExp(`Server: 127\\.0\\.0\\.1:${app.port}`));
+        // Only the name is asked now.
+        assert.equal(await dana.$(".collab-login input[type=password]"), null);
         await dana.type(".collab-login input[type=text]", "Dana");
-        await dana.type(".collab-login input[type=password]", "pw");
         await dana.click(".collab-login button[type=submit]");
         await ready(dana);
         assert.equal(await dana.evaluate(() => getComputedStyle(document.getElementById("collab-connect-btn")).display), "none");

@@ -913,6 +913,63 @@ function createAgentTools(app) {
         },
 
         {
+            name: "get_canvas_layout",
+            title: "Where things are on the canvas",
+            description: "The layout the user sees: every node of the current view with its coordinates, and the annotations on the canvas (texts typed on it and freehand drawings, which are not part of the document). All coordinates are in one system with the origin at the bottom-left corner of everything drawn: x grows to the right, y grows upwards, units are layout units (the same for nodes and annotations). Each annotation names the node nearest to it. Use it to read what the user wrote or circled, or to reason about what is next to what.",
+            inputSchema: { type: "object", properties: { limit: INT("Maximum nodes to return", 500) } },
+            annotations: { readOnlyHint: true, untrustedContentHint: true },
+            run: ({ limit = 500 }) => {
+                const canvas = app.getCanvas && app.getCanvas();
+                const nodes = app.nodePositions().filter(n => !n.hidden && Number.isFinite(n.x) && Number.isFinite(n.y));
+                const items = canvas && !app.isDiagram() ? canvas.items() : [];
+                // The bottom-left corner of everything drawn is (0, 0).
+                let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity;
+                const grow = (x, y) => { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); };
+                nodes.forEach(n => grow(n.x, n.y));
+                items.forEach(s => { if (s.t === "text") grow(s.x, s.y); else for (let i = 0; i + 1 < (s.pts || []).length; i += 2) grow(s.pts[i], s.pts[i + 1]); });
+                if (!Number.isFinite(x0)) return ok({ view: app.getView(), width: 0, height: 0, nodes: [], texts: [], drawings: [] });
+                const r = n => Math.round(n * 10) / 10;
+                const at = (x, y) => ({ x: r(x - x0), y: r(y - y0) });
+                const nearest = (x, y) => {
+                    let best = null; let d = Infinity;
+                    nodes.forEach(n => { const q = (n.x - x) ** 2 + (n.y - y) ** 2; if (q < d) { d = q; best = n; } });
+                    return best ? { id: compactNode(best.id), distance: r(Math.sqrt(d)) } : null;
+                };
+                const texts = [];
+                const drawings = [];
+                items.forEach(s => {
+                    if (s.t === "text") { texts.push(Object.assign({ text: s.text, by: s.by || null, colour: s.c || null, nearestNode: nearest(s.x, s.y) }, at(s.x, s.y))); return; }
+                    const pts = [];
+                    for (let i = 0; i + 1 < (s.pts || []).length; i += 2) pts.push([s.pts[i], s.pts[i + 1]]);
+                    if (!pts.length) return;
+                    const xs = pts.map(p => p[0]); const ys = pts.map(p => p[1]);
+                    const bx0 = Math.min(...xs); const bx1 = Math.max(...xs); const by0 = Math.min(...ys); const by1 = Math.max(...ys);
+                    const step = Math.max(1, Math.ceil(pts.length / 24));
+                    // The nodes the stroke goes around (inside its box): what was circled or underlined.
+                    const inside = nodes.filter(n => n.x >= bx0 && n.x <= bx1 && n.y >= by0 && n.y <= by1).slice(0, 20).map(n => compactNode(n.id));
+                    drawings.push({
+                        by: s.by || null,
+                        colour: s.c || null,
+                        box: Object.assign(at(bx0, by0), { width: r(bx1 - bx0), height: r(by1 - by0) }),
+                        points: pts.filter((_, i) => i % step === 0 || i === pts.length - 1).map(p => [r(p[0] - x0), r(p[1] - y0)]),
+                        nodesInsideBox: inside,
+                        nearestNode: nearest((bx0 + bx1) / 2, (by0 + by1) / 2),
+                    });
+                });
+                return ok({
+                    view: app.getView(),
+                    diagram: app.isDiagram(),
+                    origin: "bottom-left; x to the right, y upwards",
+                    width: r(x1 - x0),
+                    height: r(y1 - y0),
+                    totalNodes: nodes.length,
+                    nodes: nodes.slice(0, Math.max(1, Math.min(limit, 5000))).map(n => Object.assign({ id: compactNode(n.id), label: n.label, type: n.type }, at(n.x, n.y))),
+                    texts,
+                    drawings,
+                });
+            },
+        },
+        {
             name: "get_people_and_selections",
             title: "Who is here and what they have selected",
             description: "Says who your user is (the person in whose browser you are running: `me`) and which nodes they have selected on the graph, all of them when several are selected. In a shared session it also lists every other person in the room with the nodes each one has selected, the node they are looking at or editing in the source, and their view. Use it to resolve \"this node\", \"these\", \"what I selected\" or \"what Ana is looking at\".",
@@ -2198,6 +2255,8 @@ function createAgentTools(app) {
             if (!def) return Promise.reject(new Error(`Unknown tool ${name}`));
             return toWebMcpTool(def).execute(input || {});
         },
+        /** Change a setting of the Agents tab from elsewhere (the welcome page's settings). */
+        setSetting(key, value) { if (key in settings) { settings[key] = Boolean(value); saveSettings(); } },
         getStatus: () => ({ status, registered, bridge: bridgeLoaded, settings: Object.assign({}, settings), detail: statusDetail }),
         getLog: () => log.map(e => Object.assign({}, e)),
         downloadLog,

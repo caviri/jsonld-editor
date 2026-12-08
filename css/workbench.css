@@ -2803,3 +2803,35 @@ body.tools-window #data-panel-header { cursor: default; }
     .modal.welcome { padding: 16px; }
     .welcome-head { flex-direction: column; }
 }
+
+/* ── Text on the canvas ── */
+#graph-container[data-tool="text"] #ink-layer { pointer-events: auto; cursor: text; }
+.canvas-text-input {
+    position: absolute;
+    z-index: 45;
+    min-width: 140px;
+    padding: 2px 6px;
+    border: 1px dashed var(--accent-border);
+    border-radius: 6px;
+    background: var(--bg-surface);
+    font: 600 15px/1.25 system-ui, -apple-system, "Segoe UI", sans-serif;
+    resize: none;
+    overflow: hidden;
+    outline: none;
+    box-shadow: var(--shadow-md);
+}
+/* ── The h4ck1ng.science badge is a link ── */
+a#marquee-badge { text-decoration: none; cursor: pointer; z-index: 2; }
+a#marquee-badge:hover { text-decoration: underline; }
+/* ── Welcome page: settings, and the password next to the address ── */
+.welcome-connect { flex-wrap: wrap; }
+.welcome-connect .welcome-pw { flex: 0 1 150px; }
+.welcome-settings { display: flex; flex-direction: column; gap: 2px; }
+.welcome-setting { display: flex; gap: 10px; align-items: flex-start; padding: 5px 8px; border-radius: 8px; font-size: 12px; cursor: pointer; }
+.welcome-setting:hover { background: var(--bg-hover); }
+.welcome-setting.disabled { cursor: default; opacity: 0.6; }
+.welcome-setting input { margin-top: 2px; }
+.welcome-setting-text { display: flex; flex-direction: column; }
+.welcome-setting-text strong { color: var(--text-heading); }
+.welcome-setting-text span { color: var(--text-secondary); }
+p.welcome-foot { cursor: default; }

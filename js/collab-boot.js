@@ -114,13 +114,29 @@ window.CollabBoot = (function () {
     }
 
     /** Check an address, remember it and reload the page connected to it. Throws with a message for the person. */
-    async function connect(input) {
+    /** The password typed with the address waits here for the sign-in after the reload, and is read once. */
+    const pendingKey = server => `jsonld-editor:collab-pw@${hostOf(server)}`;
+    function takePassword(server) {
+        try { const k = pendingKey(server); const v = sessionStorage.getItem(k); sessionStorage.removeItem(k); return v || null; } catch (_) { return null; }
+    }
+
+    async function connect(input, password) {
         const server = normalize(input);
         if (!server) throw new Error("That is not an address. Example: https://you-jsonld-editor.hf.space");
         if (location.protocol === "file:") throw new Error("Open the editor from a web address (not a file on disk) to edit together.");
         if (location.protocol === "https:" && server.startsWith("http:") && !/^http:\/\/(localhost|127\.0\.0\.1|\[::1\])[:/]/.test(server)) throw new Error("This page is on https, so the server address must start with https:// too.");
         const config = await fetchConfig(new URL("api/collab/config", server), 20000);
         if (!config) throw new Error(`No collaboration server answered at ${hostOf(server)}. Check the address; a sleeping Hugging Face Space needs a minute to wake up.`);
+        if (config.auth && password) {
+            // Say now if the password is wrong, not after the page has reloaded.
+            let res = null;
+            try {
+                res = await fetch(new URL("api/login", server), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "check", password }), cache: "no-store" });
+            } catch (_) { /* the sign-in after the reload reports it */ }
+            if (res && res.status === 401) throw new Error("Wrong password for this server.");
+            if (res && res.status === 429) throw new Error("Too many attempts. Wait a few minutes and try again.");
+            try { sessionStorage.setItem(pendingKey(server), password); } catch (_) { /* asked again at sign-in */ }
+        }
         store(server);
         const u = new URL(location.href);
         u.search = "";
@@ -150,7 +166,7 @@ window.CollabBoot = (function () {
         const form = el("form", "modal collab-modal collab-connect");
         overlay.appendChild(form);
         form.appendChild(el("h2", "", "Edit together"));
-        form.appendChild(el("p", "modal-subtitle", "Paste the address of a collaboration server. You choose a name and enter its password next; the documents are kept on that server."));
+        form.appendChild(el("p", "modal-subtitle", "Paste the address of a collaboration server and its password. You choose your name next; the documents are kept on that server."));
         const label = el("label", "wb-field");
         label.appendChild(el("span", "", "Server address"));
         const input = el("input", "wb-input");
@@ -162,6 +178,14 @@ window.CollabBoot = (function () {
         input.value = stored() || "";
         label.appendChild(input);
         form.appendChild(label);
+        const pwLabel = el("label", "wb-field");
+        pwLabel.appendChild(el("span", "", "Password"));
+        const pw = el("input", "wb-input");
+        pw.type = "password";
+        pw.autocomplete = "current-password";
+        pw.placeholder = "The server's password";
+        pwLabel.appendChild(pw);
+        form.appendChild(pwLabel);
         const err = el("div", "collab-error", lastError || "");
         form.appendChild(err);
         const actions = el("div", "wb-actions");
@@ -182,7 +206,7 @@ window.CollabBoot = (function () {
             err.textContent = "";
             go.disabled = true;
             go.textContent = "Connecting…";
-            try { await connect(input.value); } catch (er) { err.textContent = er.message; go.disabled = false; go.textContent = "Connect"; }
+            try { await connect(input.value, pw.value); } catch (er) { err.textContent = er.message; go.disabled = false; go.textContent = "Connect"; }
         });
         document.body.appendChild(overlay);
         setTimeout(() => input.focus(), 30);
@@ -196,5 +220,5 @@ window.CollabBoot = (function () {
         btn.addEventListener("click", openDialog);
     });
 
-    return { detect, start, connect, disconnect, normalize, openDialog, error: () => lastError, server: stored };
+    return { takePassword, detect, start, connect, disconnect, normalize, openDialog, error: () => lastError, server: stored };
 })();

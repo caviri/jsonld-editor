@@ -195,7 +195,7 @@ function createWelcome(app, deps) {
             sec.appendChild(el("p", "welcome-note", "Several people can edit the same graph at once through a collaboration server."));
             return sec;
         }
-        sec.appendChild(el("p", "welcome-note", "Several people can edit the same graph at once: everyone sees the others' changes, mouse and drawings as they happen. Paste the address of a collaboration server; you choose a name and enter its password next."));
+        sec.appendChild(el("p", "welcome-note", "Several people can edit the same graph at once: everyone sees the others' changes, mouse and drawings as they happen. Paste the address of a collaboration server and its password; you choose your name next."));
         const form = el("form", "welcome-connect");
         const input = el("input", "wb-input");
         input.type = "text";
@@ -204,16 +204,21 @@ function createWelcome(app, deps) {
         input.placeholder = "https://you-relay.hf.space";
         input.value = window.CollabBoot.server() || "";
         input.setAttribute("aria-label", "Server address");
+        const pw = el("input", "wb-input welcome-pw");
+        pw.type = "password";
+        pw.autocomplete = "current-password";
+        pw.placeholder = "Password";
+        pw.setAttribute("aria-label", "The server's password");
         const go = el("button", "wb-btn primary", "Connect");
         go.type = "submit";
         const err = el("div", "collab-error", window.CollabBoot.error() || "");
-        form.append(input, go);
+        form.append(input, pw, go);
         form.addEventListener("submit", async e => {
             e.preventDefault();
             err.textContent = "";
             go.disabled = true;
             go.textContent = "Connecting…";
-            try { await window.CollabBoot.connect(input.value); } catch (er) { err.textContent = er.message; go.disabled = false; go.textContent = "Connect"; }
+            try { await window.CollabBoot.connect(input.value, pw.value); } catch (er) { err.textContent = er.message; go.disabled = false; go.textContent = "Connect"; }
         });
         sec.appendChild(form);
         sec.appendChild(err);
@@ -261,6 +266,44 @@ function createWelcome(app, deps) {
         return sec;
     }
 
+    /** The switches of the editor in one place (each is kept in this browser). */
+    function settingsSection() {
+        const sec = el("section", "welcome-section");
+        sec.appendChild(el("h3", "", "Settings"));
+        const list = el("div", "welcome-settings");
+        const row = (title, hint, checked, onChange, disabled) => {
+            const l = el("label", `welcome-setting${disabled ? " disabled" : ""}`);
+            const cb = el("input");
+            cb.type = "checkbox";
+            cb.checked = Boolean(checked);
+            cb.disabled = Boolean(disabled);
+            cb.addEventListener("change", () => onChange(cb.checked));
+            const t = el("span", "welcome-setting-text");
+            t.appendChild(el("strong", "", title));
+            if (hint) t.appendChild(el("span", "", hint));
+            l.append(cb, t);
+            list.appendChild(l);
+        };
+        const canvas = app.getCanvas && app.getCanvas();
+        const c = canvas ? canvas.settings() : {};
+        row("Show this page when the editor opens", "🏠 next to the title brings it back at any time", wantsStart(), on => { try { localStorage.setItem(START_KEY, on ? "1" : "0"); } catch (_) { /* ignore */ } });
+        if (window.themeManager) row("Dark theme", "", window.themeManager.get() === "dark", on => { window.themeManager.set(on ? "dark" : "light"); window.themeManager.updateToggleButton(); });
+        if (canvas) {
+            row("Grid behind the graph", "Thin reference lines that move and zoom with the nodes", c.grid, on => canvas.setSetting("grid", on));
+            row("Pulse on selection", "A ring grows and comes back around a node when someone selects it", c.pulse, on => canvas.setSetting("pulse", on));
+            row("Click sound on drag and drop", "A soft click when you pick a node up and put it down (move tool ✋)", c.sound, on => canvas.setSetting("sound", on));
+            row("Vibration on drag and drop", c.canVibrate ? "A short tick on phones and tablets with a vibration motor. A laptop trackpad's motor cannot be reached from a web page: use the click sound there" : "Not available in this browser. A laptop trackpad's motor cannot be reached from a web page: use the click sound", c.vibrate && c.canVibrate, on => canvas.setSetting("vibrate", on), !c.canVibrate);
+        }
+        const agents = window.jsonldEditor && window.jsonldEditor.agents;
+        if (agents && agents.setSetting) {
+            const s = agents.getStatus().settings;
+            row("Follow the agent", "Show what an AI agent's calls do as they happen (a second or two slower)", s.follow, on => agents.setSetting("follow", on));
+            row("Let agents edit the document", "Off: agents can only read, search, query and validate", s.allowEdits, on => agents.setSetting("allowEdits", on));
+        }
+        sec.appendChild(list);
+        return sec;
+    }
+
     function render() {
         if (!overlay) return;
         const box = overlay.firstChild;
@@ -277,16 +320,10 @@ function createWelcome(app, deps) {
         const left = el("div", "welcome-col");
         left.append(examplesSection(), librarySection(), togetherSection());
         const right = el("div", "welcome-col");
-        right.appendChild(toolsSection());
+        right.append(toolsSection(), settingsSection());
         cols.append(left, right);
         box.appendChild(cols);
-        const foot = el("label", "welcome-foot");
-        const cb = el("input");
-        cb.type = "checkbox";
-        cb.checked = wantsStart();
-        cb.addEventListener("change", () => { try { localStorage.setItem(START_KEY, cb.checked ? "1" : "0"); } catch (_) { /* ignore */ } });
-        foot.append(cb, document.createTextNode(" Show this page when the editor opens (🏠 next to the title brings it back)"));
-        box.appendChild(foot);
+        box.appendChild(el("p", "welcome-foot", "🏠 next to the title brings this page back. Settings are kept in this browser."));
         box.scrollTop = scroll;
     }
 

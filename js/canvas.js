@@ -33,8 +33,15 @@ function createCanvasTools(deps) {
         ["select", "🖱️", "Select and pan", "Click selects a node, drag moves the view"],
         ["move", "✋", "Move nodes", "Drag a node to put it somewhere else"],
         ["pen", "✏️", "Draw", "Draw on the canvas; the drawing stays with the graph"],
-        ["eraser", "🧽", "Erase drawings", "Drag over a drawing to remove it"],
+        ["text", "🔤", "Write text", "Click the canvas and type; the text stays with the graph"],
+        ["eraser", "🧽", "Erase drawings", "Drag over a drawing or a text to remove it"],
     ];
+    const NL = String.fromCharCode(10);
+    const SETTINGS_KEY = "jsonld-editor:canvas";
+    // grid: thin reference lines behind the graph · pulse: the ring on selection ·
+    // vibrate: a tick when a node is picked up and dropped (devices that can) · sound: the same as a soft click.
+    const settings = Object.assign({ grid: true, pulse: true, vibrate: true, sound: false }, (() => { try { return JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"); } catch (_) { return {}; } })());
+    let textInput = null;
 
     let tool = "select";
     let penColor = PEN_COLORS[0];
@@ -126,13 +133,138 @@ function createCanvasTools(deps) {
         return typeof sigma.scaleSize === "function" ? sigma.scaleSize(size) : size;
     }
 
+    // ── Text on the canvas ──
+    // Kept with the drawings (the same list, { t: "text" }), in graph coordinates.
+
+    function textFont(s) { return `600 ${s.s || 15}px system-ui, -apple-system, "Segoe UI", sans-serif`; }
+
+    function drawText(s) {
+        const p = toView(s.x, s.y);
+        const size = s.s || 15;
+        ctx.font = textFont(s);
+        ctx.textAlign = "left";
+        ctx.textBaseline = "top";
+        ctx.lineJoin = "round";
+        // A halo in the background colour keeps it readable over links.
+        ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue("--bg-graph").trim() || "#fff";
+        ctx.lineWidth = 4;
+        String(s.text || "").split(NL).forEach((line, i) => {
+            ctx.strokeText(line, p.x, p.y + i * size * 1.25);
+            ctx.fillStyle = s.c || "#111827";
+            ctx.fillText(line, p.x, p.y + i * size * 1.25);
+        });
+    }
+
+    function textBox(s) {
+        const p = toView(s.x, s.y);
+        const size = s.s || 15;
+        ctx.font = textFont(s);
+        const lines = String(s.text || "").split(NL);
+        return { x: p.x, y: p.y, w: Math.max(...lines.map(l => ctx.measureText(l).width)), h: lines.length * size * 1.25 };
+    }
+
+    function closeTextInput(commit) {
+        const t = textInput;
+        if (!t) return;
+        textInput = null;
+        const text = t.el.value.replace(/[ \t]+$/gm, "").trim().slice(0, 400);
+        t.el.remove();
+        if (!commit || !text) return;
+        const g = toGraph(t.x, t.y);
+        const s = { id: Math.random().toString(36).slice(2, 10), v: view(), t: "text", x: round(g.x), y: round(g.y), text, c: penColor, s: 15 };
+        if (strokes().length >= MAX_STROKES) { notify("The canvas is full: erase some drawings or texts first.", "warning"); return; }
+        if (shared) shared.addStroke(s);
+        else localStrokes.push(s);
+        redraw();
+    }
+
+    /** Type on the canvas at this place (viewport pixels): Enter keeps it, Shift+Enter is a new line, Esc drops it. */
+    function startText(x, y) {
+        closeTextInput(true);
+        const input = document.createElement("textarea");
+        input.className = "canvas-text-input";
+        input.rows = 1;
+        input.maxLength = 400;
+        input.placeholder = "Type, then Enter";
+        input.setAttribute("aria-label", "Text on the canvas");
+        input.style.left = `${x}px`;
+        input.style.top = `${y - 3}px`;
+        input.style.color = penColor;
+        container.appendChild(input);
+        textInput = { el: input, x, y };
+        const fit = () => { input.style.height = "auto"; input.style.height = `${input.scrollHeight}px`; input.style.width = `${Math.max(140, Math.min(420, input.value.split(NL).reduce((m, l) => Math.max(m, l.length), 0) * 9 + 30))}px`; };
+        input.addEventListener("input", fit);
+        input.addEventListener("keydown", e => {
+            e.stopPropagation();
+            if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); closeTextInput(true); } else if (e.key === "Escape") { e.preventDefault(); closeTextInput(false); }
+        });
+        input.addEventListener("blur", () => setTimeout(() => { if (textInput && textInput.el === input) closeTextInput(true); }, 0));
+        input.addEventListener("pointerdown", e => e.stopPropagation());
+        fit();
+        setTimeout(() => input.focus(), 0);
+    }
+
+    // ── The grid behind the graph: thin lines that move and zoom with it ──
+
+    function updateGrid() {
+        if (!settings.grid || !visible()) { sigmaContainer.style.backgroundImage = ""; return; }
+        const a = toView(0, 0);
+        const b = toView(100, 0);
+        const scale = Math.abs(b.x - a.x) / 100;          // pixels per graph unit
+        if (!Number.isFinite(scale) || scale <= 0) return;
+        // A cell between about 22 and 44 px, in steps of two, with a stronger line every fifth.
+        let cell = 25;
+        while (cell * scale < 22) cell *= 2;
+        while (cell * scale > 44) cell /= 2;
+        const px = cell * scale;
+        const dark = document.documentElement.getAttribute("data-theme") === "dark";
+        const minor = dark ? "rgba(212, 175, 55, 0.07)" : "rgba(15, 23, 42, 0.055)";
+        const major = dark ? "rgba(212, 175, 55, 0.14)" : "rgba(15, 23, 42, 0.11)";
+        const line = (dir, color) => `linear-gradient(${dir}, ${color} 1px, transparent 1px)`;
+        sigmaContainer.style.backgroundImage = [line("to right", major), line("to bottom", major), line("to right", minor), line("to bottom", minor)].join(", ");
+        const big = px * 5;
+        sigmaContainer.style.backgroundSize = `${big}px ${big}px, ${big}px ${big}px, ${px}px ${px}px, ${px}px ${px}px`;
+        const ox = ((a.x % big) + big) % big;
+        const oy = ((a.y % big) + big) % big;
+        sigmaContainer.style.backgroundPosition = `${ox}px ${oy}px, ${ox}px ${oy}px, ${ox}px ${oy}px, ${ox}px ${oy}px`;
+    }
+
+    // ── A tick when a node is picked up and dropped ──
+    // Vibration where the device has it (phones; browsers give web pages no way to
+    // reach a laptop trackpad's motor), and optionally a soft click through the speakers.
+
+    let audio = null;
+    function tick(kind) {
+        if (settings.vibrate && typeof navigator.vibrate === "function") { try { navigator.vibrate(kind === "drop" ? [6, 40, 10] : 8); } catch (_) { /* not allowed */ } }
+        if (!settings.sound) return;
+        try {
+            audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+            const now = audio.currentTime;
+            const osc = audio.createOscillator();
+            const gain = audio.createGain();
+            osc.type = "triangle";
+            osc.frequency.setValueAtTime(kind === "drop" ? 150 : 210, now);
+            osc.frequency.exponentialRampToValueAtTime(kind === "drop" ? 70 : 120, now + 0.035);
+            gain.gain.setValueAtTime(0.0001, now);
+            gain.gain.exponentialRampToValueAtTime(kind === "drop" ? 0.22 : 0.14, now + 0.004);
+            gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.05);
+            osc.connect(gain).connect(audio.destination);
+            osc.start(now);
+            osc.stop(now + 0.06);
+        } catch (_) { /* no audio */ }
+    }
+
     function redraw() {
         resize();
         const r = container.getBoundingClientRect();
         ctx.clearRect(0, 0, r.width, r.height);
         if (!visible()) return;
         const v = view();
-        strokes().forEach(s => { if (s.v === v && s.pts && s.pts.length >= 2) strokePath(viewportPoints(s), s.c || "#e11d48", s.w || 3); });
+        strokes().forEach(s => {
+            if (s.v !== v) return;
+            if (s.t === "text") drawText(s);
+            else if (s.pts && s.pts.length >= 2) strokePath(viewportPoints(s), s.c || "#e11d48", s.w || 3);
+        });
         if (drawing) strokePath(drawing.pts, penColor, 3);
 
         // Rings that stay (SHACL): the node, and under it the properties at fault.
@@ -193,7 +325,7 @@ function createCanvasTools(deps) {
 
     /** A ring grows around the node and comes back: someone selected it. */
     function pulse(id, color) {
-        if (!id || !graph.hasNode(id) || !visible()) return;
+        if (!settings.pulse || !id || !graph.hasNode(id) || !visible()) return;
         if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
         for (let i = pulses.length - 1; i >= 0; i--) if (pulses[i].id === id && pulses[i].color === color) pulses.splice(i, 1);
         pulses.push({ id, color: color || "#2563eb", start: performance.now() });
@@ -238,6 +370,8 @@ function createCanvasTools(deps) {
         const hit = [];
         strokes().forEach(s => {
             if (s.v !== v) return;
+            if (s.t === "text") { const b = textBox(s); if (x >= b.x - 6 && x <= b.x + b.w + 6 && y >= b.y - 6 && y <= b.y + b.h + 6) hit.push(s.id); return; }
+            if (!s.pts) return;
             const p = viewportPoints(s);
             for (let i = 0; i < p.length; i += 2) {
                 const ax = p[i]; const ay = p[i + 1];
@@ -267,6 +401,7 @@ function createCanvasTools(deps) {
         if (e.button !== 0) return;
         closeMenu();
         const p = localPoint(e);
+        if (tool === "text") { e.preventDefault(); startText(p.x, p.y); return; }
         ink.setPointerCapture(e.pointerId);
         if (tool === "pen") drawing = { pts: [p.x, p.y] };
         else if (tool === "eraser") { erasing = true; eraseAt(p.x, p.y); }
@@ -304,12 +439,13 @@ function createCanvasTools(deps) {
         erasing = false;
         ui.setDragMode(tool === "move");
         container.dataset.tool = tool;
-        if (drawBtn) drawBtn.classList.toggle("active", tool === "pen" || tool === "eraser");
-        if (drawBtn) drawBtn.textContent = tool === "eraser" ? "🧽" : "✏️";
+        if (tool !== "text") closeTextInput(true);
+        if (drawBtn) drawBtn.classList.toggle("active", tool === "pen" || tool === "eraser" || tool === "text");
+        if (drawBtn) drawBtn.textContent = tool === "eraser" ? "🧽" : tool === "text" ? "🔤" : "✏️";
         if (shared && !penColorChosen) penColor = shared.user().color || penColor;
     }
 
-    if (drawBtn) drawBtn.addEventListener("click", () => setTool(tool === "pen" || tool === "eraser" ? "select" : "pen"));
+    if (drawBtn) drawBtn.addEventListener("click", () => setTool(tool === "pen" || tool === "eraser" || tool === "text" ? "select" : "pen"));
     // The ✋ button keeps working: it is the "move nodes" tool.
     if (dragBtn) dragBtn.addEventListener("click", () => setTimeout(() => { tool = ui.isDragMode() ? "move" : "select"; container.dataset.tool = tool; if (drawBtn) { drawBtn.classList.remove("active"); drawBtn.textContent = "✏️"; } }, 0));
     document.addEventListener("keydown", e => {
@@ -370,6 +506,7 @@ function createCanvasTools(deps) {
         item("◆", isClass ? "New subclass…" : "New class…", () => addHere("C", at, isClass ? node : null));
         item("●", isClass ? "New instance of this class…" : "New instance…", () => addHere("I", at, isClass ? node : null));
         item("→", "New property…", () => addHere("O", at, null));
+        item("🔤", "Write text here…", () => startText(p.x, p.y), { hint: "Type on the canvas; it stays with the graph. Not part of the document." });
 
         section("Mouse tool");
         TOOLS.forEach(([id, icon, title, hint]) => item(icon, title, () => setTool(id), { active: tool === id, hint }));
@@ -387,8 +524,8 @@ function createCanvasTools(deps) {
         const mine = strokes().filter(s => s.v === view()).length;
         if (mine || shared) section("Canvas");
         if (mine) {
-            item("🗑", shared ? "Clear the drawings (for everyone)" : "Clear the drawings", b => {
-                if (!b.classList.contains("confirm")) { b.classList.add("confirm"); b.querySelector(".canvas-menu-label").textContent = `Really clear ${mine} drawing${mine === 1 ? "" : "s"}?`; return; }
+            item("🗑", shared ? "Clear drawings and text (for everyone)" : "Clear drawings and text", b => {
+                if (!b.classList.contains("confirm")) { b.classList.add("confirm"); b.querySelector(".canvas-menu-label").textContent = `Really clear ${mine} item${mine === 1 ? "" : "s"}?`; return; }
                 closeMenu();
                 clearDrawings();
             }, { danger: true, keep: true });
@@ -621,7 +758,11 @@ function createCanvasTools(deps) {
 
     // ── Wiring ──
 
-    sigma.on("afterRender", () => { placeCursors(); redraw(); });
+    sigma.on("afterRender", () => { updateGrid(); placeCursors(); redraw(); });
+    window.addEventListener("theme-changed", updateGrid);
+    // Picking a node up and putting it down (move tool).
+    sigma.on("downNode", () => { if (ui.isDragMode()) tick("pick"); });
+    ui.onNodeMoved(() => tick("drop"));
     window.addEventListener("resize", redraw);
     // My own selection pulses in the accent colour; the others' in theirs (shared session).
     ui.onSelectionChange((id, ids) => { if (id && (!ids || ids.length <= 1 || ids[ids.length - 1] === id)) pulse(id, shared ? shared.user().color : "#2563eb"); });
@@ -639,6 +780,19 @@ function createCanvasTools(deps) {
         castView,
         clearDrawings,
         drawings: () => strokes().filter(s => s.v === view()).length,
+        /** Drawings and texts of the current view, as stored (graph coordinates). */
+        items: () => strokes().filter(s => s.v === view()).map(s => Object.assign({}, s)),
+        texts: () => strokes().filter(s => s.v === view() && s.t === "text").map(s => s.text),
+        startText,
+        /** grid, pulse, vibrate, sound (kept in this browser). */
+        settings: () => Object.assign({}, settings, { canVibrate: typeof navigator.vibrate === "function" }),
+        setSetting(key, value) {
+            if (!(key in settings)) return;
+            settings[key] = Boolean(value);
+            try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (_) { /* storage blocked */ }
+            updateGrid();
+            if (key === "sound" && value) tick("pick");
+        },
         afterRender,
         onDiagram: () => { closeMenu(); placeCursors(); redraw(); },
         /** The shared session's adapter (collab/client.js), or null when it ends. */

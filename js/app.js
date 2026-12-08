@@ -1222,6 +1222,8 @@
         previewConstruct,
         exitPreview,
         isPreview: () => Boolean(state.preview),
+        /** Where every node of the current view is drawn (graph coordinates; y grows upwards). */
+        nodePositions: () => graph.nodes().map(id => { const a = graph.getNodeAttributes(id); return { id, label: a.label, type: a.nodeType, x: a.x, y: a.y, hidden: Boolean(a.hidden) }; }),
         showOnGraph,
         /** Open the workbench's Find with a query (the agent tools show what they search for). */
         findTerms: opts => workbench.findTerms(opts),
