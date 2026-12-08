@@ -1305,6 +1305,8 @@
     app.graphFocus = graphFocus;
     // Export ▾ → Image (.png / .svg) of the view on screen (js/export-image.js): app.imageExport.
     app.imageExport = createImageExport(app, { graph, sigma: sigmaInstance, notify });
+    // The retrieval lab (embeddings, reranking, graph retrieval strategies).
+    app.rag = createRag(app, { graph, notify });
 
     // The welcome page and the statistics banner (js/welcome.js).
     welcome = createWelcome(app, { io, state, notify });

@@ -1,0 +1,25 @@
+/* The retrieval lab (js/rag.js) */
+.rag-modal { width: min(760px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow-y: auto; }
+.rag-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 8px; }
+.rag-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; font-size: 11px; font-weight: 600; color: var(--text-secondary); }
+.rag-field .wb-input { width: 100%; min-width: 0; font-weight: 400; }
+.rag-check { display: inline-flex; align-items: center; gap: 4px; margin: 6px 12px 0 0; font-size: 12px; color: var(--text-secondary); }
+.rag-h3 { margin: 16px 0 6px; font-size: 13px; }
+.rag-ask { display: grid; grid-template-columns: 2fr 1fr 1fr auto; gap: 10px; align-items: end; margin-top: 8px; }
+.rag-details { margin-top: 10px; font-size: 12px; }
+.rag-details summary { cursor: pointer; color: var(--text-secondary); font-weight: 600; }
+.rag-pre { margin: 6px 0 0; padding: 8px 10px; max-height: 220px; overflow: auto; border: 1px solid var(--border-default); border-radius: 6px; background: var(--bg-surface-alt); font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-word; }
+.rag-results { margin-top: 8px; }
+.rag-list { margin: 0; padding-left: 22px; font-size: 12px; }
+.rag-list li { margin: 2px 0; }
+.rag-node { border: none; background: none; padding: 0; color: var(--accent-text, #2563eb); font: inherit; font-weight: 600; cursor: pointer; text-align: left; }
+.rag-node:hover { text-decoration: underline; }
+.rag-score { font-variant-numeric: tabular-nums; color: var(--text-primary); }
+.rag-via { color: var(--text-secondary); }
+.rag-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.rag-table th, .rag-table td { padding: 5px 8px; border-bottom: 1px solid var(--border-default); text-align: left; vertical-align: top; }
+.rag-table th { font-size: 10px; letter-spacing: 0.05em; text-transform: uppercase; color: var(--text-secondary); }
+@media (max-width: 760px) {
+    .rag-grid { grid-template-columns: 1fr; }
+    .rag-ask { grid-template-columns: 1fr 1fr; }
+}

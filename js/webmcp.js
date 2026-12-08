@@ -620,6 +620,7 @@ function createAgentTools(app) {
                         "property values on one node": "set_property / remove_property / add_type",
                         "a label on a link itself": "tag_link { from, property, to, tag } (or tag inside a quick_add link)",
                         "take things out": "quick_remove { nodes } (many at once), delete_node (one)",
+                        "retrieval experiments (GraphRAG-style)": "rag_status, then rag_search { question, strategy: vector | neighbours | paths, k, depth, rerank }; rag_node_text shows what is embedded for a node. The user sets the endpoint and models in the Retrieval lab (🧪)",
                         "how the user sees it": "arrange_graph { view, layout, square_links }, add_canvas_note { near, text }, draw_region { label, nodes } (a shaded, named group; the nodes are gathered into it), arrange_in_polygon { nodes, polygon } (spread a group evenly inside a shape you place), draw_on_canvas { shapes } (circle nodes, arrows, underline, free lines), add_canvas_media { url, near } (a picture, GIF or video), remove_canvas_item { item }, saved_views { action, name } (keep an arrangement and come back to it)",
                         "questions about the data": "run_sparql (SELECT / ASK / CONSTRUCT)",
                         "rules the data must follow": "generate_shacl_shapes, validate_shacl, add_shapes_to_document",
@@ -1110,6 +1111,71 @@ function createAgentTools(app) {
                 return ok({ graph: view(g).id, label: g.label, visible, nodes: app.namedGraphNodes(g.id).length, graphs: app.namedGraphs().map(view) });
             },
             summarize: (input, r) => (input.action === "list" ? `listed ${(r.graphs || []).length || 1} named graph${(r.graphs || []).length === 1 ? "" : "s"}` : `${input.action === "hide" ? "hid" : "showed"} the graph ${r.label || input.graph || ""}`),
+        },
+        {
+            name: "rag_status",
+            title: "Retrieval lab: status",
+            description: "Graph retrieval (GraphRAG-style) on the open document. The user sets an OpenAI-compatible endpoint, a token and an embedding model (and optionally a rerank model) in the Retrieval lab (🧪 in the graph's buttons); you never see the token. This returns whether it is configured, the models chosen, how many nodes are embedded and whether that is up to date, and the strategies rag_search offers. Each node is embedded as a text (label, types, values, links in and out): rag_node_text shows it.",
+            inputSchema: { type: "object", properties: {} },
+            annotations: { readOnlyHint: true },
+            run: () => (app.rag ? ok(app.rag.status()) : fail("The retrieval lab is not available.")),
+            summarize: () => "read the retrieval lab's status",
+        },
+        {
+            name: "rag_node_text",
+            title: "Retrieval lab: a node as text",
+            description: "The exact text that is embedded for a node. Useful to understand why a node is or is not retrieved.",
+            inputSchema: { type: "object", properties: { id: STR("The node (label, prefixed name or IRI)") }, required: ["id"] },
+            annotations: { readOnlyHint: true, untrustedContentHint: true },
+            run: ({ id }) => {
+                const iri = resolveNode(id);
+                if (!iri) return fail(`No node "${id}" in the document.`);
+                return ok({ id: compactNode(iri), text: app.rag.nodeText(iri) });
+            },
+            summarize: input => `read the embedded text of ${input.id}`,
+        },
+        {
+            name: "rag_index",
+            title: "Retrieval lab: embed the nodes",
+            description: "Embed every described node with the embedding model the user chose (only nodes this browser has no vector for are sent to the endpoint; it costs the user tokens there). rag_search does this by itself when needed; call it to refresh after many edits or to see how long it takes.",
+            inputSchema: { type: "object", properties: {} },
+            annotations: { readOnlyHint: true, openWorldHint: true },
+            run: async () => {
+                if (!app.rag || !app.rag.status().configured) return fail("The retrieval lab has no endpoint yet: the user sets it with 🧪 in the graph's buttons.");
+                return ok(await app.rag.buildIndex());
+            },
+            summarize: (input, r) => `embedded ${r.nodes || 0} nodes`,
+        },
+        {
+            name: "rag_search",
+            title: "Retrieval lab: retrieve for a question",
+            description: "Retrieve the part of the graph that answers a question, and get it back as context text. strategy: \"vector\" = the k nodes whose text is nearest to the question; \"neighbours\" = those plus what is linked to them, depth links away (GraphRAG's local search); \"paths\" = those plus the nodes on the shortest paths between the best of them. rerank re-orders the candidates with the rerank model if the user chose one. Returns the nodes (with score and why each was taken), the context (each node's text, then the links among them) and its size. show (default true) highlights the nodes on the user's graph. To compare strategies, call it once per strategy with the same question. Answer the user's question from the context, and say which nodes you used.",
+            inputSchema: {
+                type: "object",
+                properties: {
+                    question: STR("The question"),
+                    strategy: STR("How to retrieve", { enum: ["vector", "neighbours", "paths"] }),
+                    k: INT("How many nearest nodes to start from (1–50)", 8),
+                    depth: INT("neighbours: how many links away (1–3)", 1),
+                    rerank: { type: "boolean", description: "Re-order with the rerank model", default: false },
+                    show: { type: "boolean", description: "Highlight the retrieved nodes on the graph", default: true },
+                },
+                required: ["question"],
+            },
+            annotations: { readOnlyHint: true, openWorldHint: true, untrustedContentHint: true },
+            run: async ({ question, strategy = "vector", k = 8, depth = 1, rerank = false, show = true }) => {
+                if (!app.rag || !app.rag.status().configured) return fail("The retrieval lab has no endpoint yet: the user sets it with 🧪 in the graph's buttons.");
+                const r = await app.rag.search(question, { strategy, k, depth, rerank });
+                if (show) app.rag.showOnGraph(r);
+                return ok({
+                    strategy: r.strategy,
+                    reranked: r.reranked,
+                    nodes: r.nodes.map(n => ({ id: compactNode(n.iri), label: n.label, types: n.types, score: n.score, via: n.via })),
+                    context: r.context.length > 24000 ? `${r.context.slice(0, 24000)}\n… (cut: ${r.context.length} characters in all; ask for fewer nodes)` : r.context,
+                    stats: r.stats,
+                });
+            },
+            summarize: (input, r) => `retrieved ${(r.nodes || []).length} nodes for a question (${r.strategy || input.strategy || "vector"})`,
         },
         {
             name: "export_image",
