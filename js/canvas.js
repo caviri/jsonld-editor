@@ -1158,6 +1158,18 @@ function createCanvasTools(deps) {
         /** The pick-up or drop click ("pick" | "drop"), as the settings allow. */
         tick,
         nodesInside,
+        /** A text note next to a node (it stays with the graph; shared in a room). Returns its id, or null. */
+        addNote(nodeId, text, colour) {
+            if (!graph.hasNode(nodeId) || strokes().length >= MAX_STROKES) return null;
+            const a = graph.getNodeAttributes(nodeId);
+            const p = toView(a.x, a.y);
+            const g = toGraph(p.x + nodeRadius(nodeId) + 10, p.y + nodeRadius(nodeId) + 8);
+            const s = { id: Math.random().toString(36).slice(2, 10), v: view(), t: "text", x: round(g.x), y: round(g.y), text: String(text).trim().slice(0, 400), c: colour || penColor, s: 15 };
+            if (!s.text) return null;
+            if (shared) shared.addStroke(s); else localStrokes.push(s);
+            redraw();
+            return s.id;
+        },
         setHighlights(list) { highlights = Array.isArray(list) ? list : []; redraw(); },
         highlights: () => highlights.slice(),
         castView,

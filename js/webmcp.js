@@ -114,7 +114,17 @@ function createAgentTools(app) {
         if (term && m.nodes.has(term)) return term;
         const rel = JsonLd.expandIri(context(), s, { documentRelative: true });
         if (m.nodes.has(rel)) return rel;
-        return null;
+        // Last: by its label, when exactly one described node carries it.
+        const want = s.toLowerCase();
+        let found = null;
+        let many = false;
+        m.nodes.forEach(node => {
+            if (many || node.definitions === 0) return;
+            const has = LABEL_PREDICATES.some(p => (node.props.get(p) || []).some(v => typeof v.value === "string" && v.value.trim().toLowerCase() === want));
+            if (!has) return;
+            if (found) many = true; else found = node.id;
+        });
+        return many ? null : found;
     }
 
     /** Node reference for a value: existing node, else CURIE/IRI, else relative to @base. */
@@ -592,7 +602,7 @@ function createAgentTools(app) {
                         "1. start_blank_document { name, namespace, prefix } — an empty document with its own namespace. It replaces what is open (the user can undo): do it only when asked to start from scratch, or when now.blank is already true and a namespace is wanted.",
                         "2. quick_add { classes, instances, links } — everything in ONE call. Classes are names (\"Laboratory\" or {label, subclass_of}); instances are {label, type}; links are {from, property, to} or {from, property, value}. type/from/to name things by label, also ones created in the same call. Unknown properties are declared for you. Read the skipped list in the answer: it lists what could not be resolved.",
                         "3. Repeat quick_add to grow the graph in a few large calls instead of many small ones (20–200 items per call is fine).",
-                        "4. list_problems, then apply_problem_fix for what it finds. show_in_graph { ids } to point the user at what you made.",
+                        "4. list_problems, then apply_problem_fix for what it finds. arrange_graph { layout: \"areas\" } (or view \"schema\", layout \"layered\" for classes) so the result reads well; show_in_graph { ids } to point the user at what you made; add_canvas_note for a remark or a question next to a node.",
                         "5. Tell the user what you added and what you skipped, in plain words.",
                     ],
                     example: {
@@ -607,6 +617,8 @@ function createAgentTools(app) {
                         "reuse an existing vocabulary (schema.org, FOAF, DCAT…)": "search_terms, then use the prefixed name it returns as a type or property; declare_reused_term records the reuse",
                         "definitions, domains, ranges, datatypes": "create_class, create_property (after quick_add, set_property on the term)",
                         "property values on one node": "set_property / remove_property / add_type",
+                        "take things out": "quick_remove { nodes } (many at once), delete_node (one)",
+                        "how the user sees it": "arrange_graph { view, layout, square_links }, add_canvas_note { near, text }",
                         "questions about the data": "run_sparql (SELECT / ASK / CONSTRUCT)",
                         "rules the data must follow": "generate_shacl_shapes, validate_shacl, add_shapes_to_document",
                         "where things are on screen, notes and drawings": "get_canvas_layout",
@@ -1708,6 +1720,102 @@ function createAgentTools(app) {
                 });
             },
             summarize: (input, r) => `added ${(r.classes || []).length} classes, ${(r.instances || []).length} instances, ${r.links || 0} links`,
+        },
+        {
+            name: "quick_remove",
+            title: "Remove several nodes",
+            description: "Remove any number of nodes in ONE call and one undoable edit, with the links that point to them. Nodes are named by label, prefixed name or IRI. The answer lists what was not found.",
+            write: true,
+            inputSchema: {
+                type: "object",
+                properties: { nodes: ARR("The nodes to remove") },
+                required: ["nodes"],
+            },
+            annotations: { readOnlyHint: false, consequentialHint: true },
+            run: ({ nodes = [] }) => {
+                const gone = new Set();
+                const notFound = [];
+                nodes.forEach(n => { let iri = null; try { iri = resolveNode(n); } catch (_) { iri = null; } if (iri && nodeExists(iri)) gone.add(iri); else notFound.push(n); });
+                if (!gone.size) return fail(`None of these nodes is described in the document: ${notFound.join(", ")}`);
+                let removedNodes = 0;
+                let removedRefs = 0;
+                app.mutate(w => {
+                    const ctx = w.context();
+                    const hit = s => typeof s === "string" && gone.has(JsonLd.expandIri(ctx, s, { documentRelative: true }));
+                    const walk = value => {
+                        if (Array.isArray(value)) {
+                            for (let i = value.length - 1; i >= 0; i -= 1) {
+                                const v = value[i];
+                                if (v && typeof v === "object" && !Array.isArray(v) && hit(v["@id"]) && Object.keys(v).length > 1) { value.splice(i, 1); removedNodes += 1; continue; }
+                                walk(v);
+                            }
+                            return;
+                        }
+                        if (!value || typeof value !== "object") return;
+                        Object.keys(value).forEach(k => {
+                            if (k === "@context" || k === "@id") return;
+                            const def = ctx.terms[k];
+                            const coerced = def && (def.type === "@id" || def.type === "@vocab");
+                            const isRef = v => (v && typeof v === "object" && Object.keys(v).length === 1 && hit(v["@id"])) || (coerced && hit(v));
+                            if (k !== "@graph") {
+                                const list = [].concat(value[k]);
+                                const keep = list.filter(v => !isRef(v));
+                                if (keep.length !== list.length) {
+                                    removedRefs += list.length - keep.length;
+                                    if (!keep.length) delete value[k];
+                                    else value[k] = Array.isArray(value[k]) ? keep : keep[0];
+                                }
+                            }
+                            if (value[k] && typeof value[k] === "object") walk(value[k]);
+                        });
+                    };
+                    walk(w.root);
+                    return removedNodes + removedRefs > 0;
+                }, { reason: `Removed ${gone.size} nodes` });
+                return ok({ removedNodes, removedReferences: removedRefs, notFound });
+            },
+            summarize: (input, r) => `removed ${r.removedNodes || 0} nodes`,
+        },
+        {
+            name: "arrange_graph",
+            title: "Arrange the graph",
+            description: "Choose how the user sees the graph: the view (instances = the data, schema = classes and properties) and the layout. areas = one area per class with the connections between classes (best for data); layered = what a node points to is above it (best for class hierarchies); force, circular, radial, hive, grid. square_links draws right-angled links. Changes only the picture, never the document.",
+            inputSchema: {
+                type: "object",
+                properties: {
+                    view: STR("Which graph to show", { enum: ["instances", "schema"] }),
+                    layout: STR("How to place the nodes", { enum: ["areas", "layered", "force", "circular", "radial", "hive", "grid"] }),
+                    square_links: { type: "boolean", description: "Right-angled links (lays the graph out in layers)" },
+                },
+            },
+            annotations: { readOnlyHint: true },
+            run: ({ view, layout, square_links }) => {
+                if (view && view !== app.getView()) app.setView(view);
+                const canvas = app.getCanvas && app.getCanvas();
+                if (typeof square_links === "boolean" && canvas) canvas.setSetting("square", square_links);
+                if (layout) app.applyLayout(layout);
+                return ok({ view: app.getView(), layout: app.getLayout(), squareLinks: canvas ? Boolean(canvas.settings().square) : false });
+            },
+            summarize: (input, r) => `arranged the graph: ${r.view}, ${r.layout}`,
+        },
+        {
+            name: "add_canvas_note",
+            title: "Write a note on the canvas",
+            description: "Leave a short text note next to a node, on the canvas (like a sticky note: it stays with the graph, everyone in the room sees it, and it is NOT part of the document). Use it to explain what you added or to ask the user a question where they are looking. get_canvas_layout reads the notes back.",
+            inputSchema: {
+                type: "object",
+                properties: { near: STR("The node to put the note next to"), text: STR("The note (up to 400 characters)") },
+                required: ["near", "text"],
+            },
+            annotations: { readOnlyHint: true },
+            run: ({ near, text }) => {
+                const iri = resolveNode(near);
+                if (!iri || !app.hasNode(iri)) return fail(`"${near}" is not on the graph in this view (arrange_graph can change the view).`);
+                const canvas = app.getCanvas && app.getCanvas();
+                const id = canvas ? canvas.addNote(iri, String(text || ""), "#7c3aed") : null;
+                return id ? ok({ note: id, near: compactNode(iri) }) : fail("The note could not be added (empty text, or the canvas is full).");
+            },
+            summarize: input => `wrote a note near ${input.near}`,
         },
         {
             name: "apply_sketch",

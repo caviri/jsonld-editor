@@ -70,6 +70,8 @@ get, whether edits are allowed), the next call to make, and a worked example.
 | Definitions, domains, ranges, datatypes | `create_class`, `create_property`, `create_instance`, `create_ontology_header` |
 | Questions about the data | `run_sparql` (SELECT, ASK, CONSTRUCT) |
 | Rules the data must follow | `generate_shacl_shapes`, `validate_shacl`, `add_shapes_to_document` |
+| Take things out | `quick_remove` (many nodes in one call), `delete_node` |
+| How the person sees it | `arrange_graph` (view, layout, square links), `add_canvas_note` (a note next to a node; not part of the document) |
 | Point the person at something | `show_in_graph` |
 | Where things are on screen; notes and drawings | `get_canvas_layout` (origin bottom-left, x right, y up) |
 | Who else is here and what they selected | `get_people_and_selections` |
