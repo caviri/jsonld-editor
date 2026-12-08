@@ -1578,7 +1578,7 @@ function createAgentTools(app) {
                             if (k === "@context" || k === "@id") return;
                             const def = ctx.terms[k];
                             const coerced = def && (def.type === "@id" || def.type === "@vocab");
-                            const isRef = v => (v && typeof v === "object" && Object.keys(v).length === 1 && expands(v["@id"])) || (coerced && expands(v));
+                            const isRef = v => (v && typeof v === "object" && Object.keys(v).every(x => x === "@id" || x === "@annotation") && expands(v["@id"])) || (coerced && expands(v));
                             if (remove_references && k !== "@graph") {
                                 const list = [].concat(value[k]);
                                 const keep = list.filter(v => !isRef(v));
@@ -1591,6 +1591,23 @@ function createAgentTools(app) {
                             if (value[k] && typeof value[k] === "object") walk(value[k]);
                         });
                     };
+                    // Tags on its links: the rdf:Statement nodes that name a triple with it go too.
+                    {
+                        const RDFNS = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+                        const g = w.graph();
+                        for (let i = g.length - 1; i >= 0; i -= 1) {
+                            const n = g[i];
+                            if (!n || typeof n !== "object" || Array.isArray(n)) continue;
+                            const about = Object.keys(n).some(k => {
+                                if (k.startsWith("@")) return false;
+                                const p = JsonLd.expandIri(ctx, k, { vocab: true });
+                                if (p !== RDFNS + "subject" && p !== RDFNS + "object") return false;
+                                return [].concat(n[k]).some(v => (v && typeof v === "object" ? expands(v["@id"]) : expands(v)));
+                            });
+                            const isStatement = [].concat(n["@type"] || []).some(t => typeof t === "string" && JsonLd.expandIri(ctx, t, { vocab: true }) === RDFNS + "Statement");
+                            if (about && isStatement) { g.splice(i, 1); removedRefs += 1; }
+                        }
+                    }
                     walk(w.root);
                     return removedNodes + removedRefs > 0;
                 });
@@ -2102,7 +2119,7 @@ function createAgentTools(app) {
                             if (k === "@context" || k === "@id") return;
                             const def = ctx.terms[k];
                             const coerced = def && (def.type === "@id" || def.type === "@vocab");
-                            const isRef = v => (v && typeof v === "object" && Object.keys(v).length === 1 && hit(v["@id"])) || (coerced && hit(v));
+                            const isRef = v => (v && typeof v === "object" && Object.keys(v).every(x => x === "@id" || x === "@annotation") && hit(v["@id"])) || (coerced && hit(v));
                             if (k !== "@graph") {
                                 const list = [].concat(value[k]);
                                 const keep = list.filter(v => !isRef(v));
@@ -2115,6 +2132,23 @@ function createAgentTools(app) {
                             if (value[k] && typeof value[k] === "object") walk(value[k]);
                         });
                     };
+                    // Tags on its links: the rdf:Statement nodes that name a triple with it go too.
+                    {
+                        const RDFNS = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+                        const g = w.graph();
+                        for (let i = g.length - 1; i >= 0; i -= 1) {
+                            const n = g[i];
+                            if (!n || typeof n !== "object" || Array.isArray(n)) continue;
+                            const about = Object.keys(n).some(k => {
+                                if (k.startsWith("@")) return false;
+                                const p = JsonLd.expandIri(ctx, k, { vocab: true });
+                                if (p !== RDFNS + "subject" && p !== RDFNS + "object") return false;
+                                return [].concat(n[k]).some(v => (v && typeof v === "object" ? hit(v["@id"]) : hit(v)));
+                            });
+                            const isStatement = [].concat(n["@type"] || []).some(t => typeof t === "string" && JsonLd.expandIri(ctx, t, { vocab: true }) === RDFNS + "Statement");
+                            if (about && isStatement) { g.splice(i, 1); removedRefs += 1; }
+                        }
+                    }
                     walk(w.root);
                     return removedNodes + removedRefs > 0;
                 }, { reason: `Removed ${gone.size} nodes` });
@@ -2230,6 +2264,7 @@ function createAgentTools(app) {
         if (!m) return map;
         m.nodes.forEach(node => {
             if (node.definitions === 0) return;
+            if (node.types.includes("http://www.w3.org/1999/02/22-rdf-syntax-ns#Statement")) return;      // a tag on a link, not a node
             const props = [...node.props.entries()].map(([p, vs]) => [p, vs.map(v => (v.kind === "iri" ? `<${v.iri}>` : v.kind === "list" ? `list:${v.items.length}` : `${v.value}|${v.datatype || ""}|${v.lang || ""}`))]);
             map.set(node.id, JSON.stringify([node.types, props]));
         });

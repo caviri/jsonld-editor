@@ -7,6 +7,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { startServer } from "../../index.js";
+import { gotoSignIn } from "./helpers.js";
 
 const CHROME = [
     process.env.CHROME_PATH,
@@ -49,8 +50,7 @@ async function person(name) {
     const page = await ctx.newPage();
     await page.setViewport({ width: 1400, height: 900 });
     page.on("pageerror", e => errors.push(`${name}: ${e.message}`));
-    await page.goto(base, { waitUntil: "domcontentloaded" });
-    await page.waitForSelector(".collab-login input[type=text]");
+    await gotoSignIn(page, base);
     await page.type(".collab-login input[type=text]", name);
     await page.type(".collab-login input[type=password]", "pw");
     await page.click(".collab-login button[type=submit]");

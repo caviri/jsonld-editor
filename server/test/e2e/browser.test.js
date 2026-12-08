@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { startServer } from "../../index.js";
+import { gotoSignIn, fill } from "./helpers.js";
 
 const CHROME = [
     process.env.CHROME_PATH,
@@ -55,8 +56,7 @@ async function person(name, password = "pw") {
     await page.setViewport({ width: 1400, height: 900 });
     page.on("pageerror", e => errors.push(`${name}: ${e.message}`));
     page.on("console", m => { if (m.type() === "error" && !/status of 401/.test(m.text())) errors.push(`${name}: ${m.text()}`); });
-    await page.goto(base, { waitUntil: "domcontentloaded" });
-    await page.waitForSelector(".collab-login input[type=text]");
+    await gotoSignIn(page, base);
     await page.type(".collab-login input[type=text]", name);
     await page.type(".collab-login input[type=password]", password);
     await page.click(".collab-login button[type=submit]");
@@ -268,8 +268,7 @@ test("two people edit one document live", { skip: CHROME ? false : "Chrome not f
         const carol = await ctx.newPage();
         await carol.setViewport({ width: 1400, height: 900 });
         carol.on("pageerror", e => errors.push(`Carol: ${e.message}`));
-        await carol.goto(link, { waitUntil: "domcontentloaded" });
-        await carol.waitForSelector(".collab-login input[type=text]");
+        await gotoSignIn(carol, link);
         assert.equal(await carol.$(".collab-login input[type=password]"), null, "a guest is not asked for the password");
         await carol.type(".collab-login input[type=text]", "Carol");
         await carol.click(".collab-login button[type=submit]");
@@ -317,22 +316,30 @@ test("the static editor (another site) connects to the server by its address", {
         assert.equal(await dana.evaluate(() => jsonldEditor.app.getCollab()), null, "alone until a server is given");
 
         // The welcome page offers to connect; a wrong address is reported there.
+        // (The page focuses its "Go to the editor" button 30 ms after it opens: type after that, or the
+        // rest of the address goes to the button.)
         await dana.waitForSelector("#welcome-overlay .welcome-connect input");
-        await dana.type(".welcome-connect input", "http://127.0.0.1:1/");
+        await fill(dana, ".welcome-connect input", "http://127.0.0.1:1/", () => document.activeElement && document.activeElement.closest("#welcome-overlay .welcome-head"));
         await dana.click(".welcome-connect button[type=submit]");
-        await until(dana, () => /No collaboration server answered/.test(document.querySelector("#welcome-overlay .collab-error").textContent), null, 30000);
+        // Whatever the form answers ends the wait; then it must be this answer. (An address is tried for up to 20 s.)
+        await until(dana, () => document.querySelector("#welcome-overlay .collab-error").textContent, null, 30000);
+        assert.match(await dana.$eval("#welcome-overlay .collab-error", e => e.textContent), /No collaboration server answered/);
         // The same from the 👥 Together button of the editor.
         await dana.click("#welcome-go-btn");
         await dana.click("#collab-connect-btn");
         await dana.waitForSelector(".collab-connect input[type=text]");
-        await dana.$eval(".collab-connect input[type=text]", i => { i.value = ""; });
-        await dana.type(".collab-connect input[type=text]", base);
+        // The dialog focuses its address field 30 ms after it opens. Typing the password before that
+        // sent the rest of it to the address field (about one run in twenty): the server was then asked
+        // at a wrong address, and the wait below ended only with its time limit.
+        await fill(dana, ".collab-connect input[type=text]", base, () => document.activeElement === document.querySelector(".collab-connect input[type=text]"));
         // The password goes in with the address: a wrong one is refused here, before anything reloads.
-        await dana.type(".collab-connect input[type=password]", "nope");
+        await fill(dana, ".collab-connect input[type=password]", "nope");
+        assert.equal(await dana.$eval(".collab-connect input[type=text]", i => i.value), base);
         await dana.click(".collab-connect button[type=submit]");
-        await until(dana, () => /Wrong password/.test(document.querySelector(".collab-connect .collab-error").textContent), null, 30000);
-        await dana.$eval(".collab-connect input[type=password]", i => { i.value = ""; });
-        await dana.type(".collab-connect input[type=password]", "pw");
+        await until(dana, () => document.querySelector(".collab-connect .collab-error").textContent, null, 30000);
+        assert.match(await dana.$eval(".collab-connect .collab-error", e => e.textContent), /Wrong password/);
+        await fill(dana, ".collab-connect input[type=password]", "pw");
+        assert.equal(await dana.$eval(".collab-connect input[type=text]", i => i.value), base);
         await Promise.all([dana.waitForNavigation({ waitUntil: "domcontentloaded" }), dana.click(".collab-connect button[type=submit]")]);
 
         await dana.waitForSelector(".collab-login input[type=text]");

@@ -23,6 +23,7 @@ function createNamedGraphs(app, deps) {
 
     const DEFAULT = "";                 // the default graph's key (a graph name is never empty)
     const hidden = new Set();           // keys of the graphs whose nodes are hidden
+    let lastFile = null;
     let indexed = null;                 // the model the index was made from
     let index = { graphs: [], byNode: new Map(), named: 0 };
 
@@ -168,7 +169,13 @@ function createNamedGraphs(app, deps) {
 
     return {
         /** After every render: the document may have other graphs now. */
-        update() { current(); renderList(); },
+        update() {
+            // Another document starts with everything shown, also when it has a graph of the same name.
+            const name = app.getFileName ? app.getFileName() : null;
+            if (name !== lastFile) { const had = hidden.size > 0; lastFile = name; hidden.clear(); if (had && ui.refreshVisibility) ui.refreshVisibility(); }
+            current();
+            renderList();
+        },
         /** [{ id, label, nodes, visible }] — id is the graph's IRI (or blank node label), null for the default graph. Empty without named graphs. */
         list: () => (current().named ? index.graphs.map(g => ({ id: g.id, label: g.label, nodes: g.nodeIds.length, visible: !hidden.has(g.key) })) : []),
         /** The ids of the nodes described in a graph (null or "default": the default graph). */

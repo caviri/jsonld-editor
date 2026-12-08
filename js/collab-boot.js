@@ -82,7 +82,13 @@ window.CollabBoot = (function () {
 
         // Served by the collaboration server itself.
         const meta = document.querySelector('meta[name="jsonld-editor-collab"]');
-        if (meta) return fetchConfig(new URL(meta.getAttribute("content") || "api/collab/config", document.baseURI), 3000);
+        if (meta) {
+            // A busy or waking server can take longer than a moment: ask twice before giving up, and say so.
+            const url = new URL(meta.getAttribute("content") || "api/collab/config", document.baseURI);
+            const config = await fetchConfig(url, 4000) || await fetchConfig(url, 15000);
+            if (!config) lastError = "The collaboration server did not answer, so this page started on its own. Reload to try again.";
+            return config;
+        }
 
         // A static page with a server's address: from the link, or remembered.
         const asked = params.get("server");

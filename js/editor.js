@@ -679,6 +679,9 @@ function createEditor() {
             const last = cm.lastLine();
             cm.replaceRange(text, { line: 0, ch: 0 }, { line: last, ch: cm.getLine(last).length }, "+replace");
         });
+        // A whole new text is its own undo step: the next one made within a second must not join it
+        // (a new document followed at once by an agent's first edit were undone together).
+        cm.changeGeneration(true);
         if (opts.clearHistory) cm.clearHistory();
         if (opts.keepPosition !== false) {
             cm.setCursor(Math.min(cursor.line, cm.lastLine()), cursor.ch);
