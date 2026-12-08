@@ -107,6 +107,7 @@ function createIO(app) {
             if (action === "new") newDocument(arg);
             else if (action === "open-file") fileInput.click();
             else if (action === "open-url") openUrlDialog();
+            else if (action === "enrich") { if (source) sourceDialog("add"); else sourceInput.click(); }
             else if (action === "export") exportAs(arg);
         });
     });
@@ -142,8 +143,9 @@ function createIO(app) {
                 app.loadText(text, file.name, { origin: "file" });
                 return;
             }
-            const input = format === "rete" ? new Uint8Array(await file.arrayBuffer()) : await file.text();
-            await importRdf(input, format, file.name);
+            // A .rete graph can be large: choose what to bring with a CONSTRUCT query.
+            if (format === "rete") { await setSource(new Uint8Array(await file.arrayBuffer()), file.name); sourceDialog("open"); return; }
+            await importRdf(await file.text(), format, file.name);
         } catch (err) {
             app.notify(`Could not open ${file.name}: ${err.message}`, "error");
         }
@@ -169,12 +171,129 @@ function createIO(app) {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const type = (res.headers.get("content-type") || "").toLowerCase();
         const name = decodeURIComponent(url.split(/[?#]/)[0].split("/").pop() || "document.jsonld");
-        if (format === "rete") { await importRdf(new Uint8Array(await res.arrayBuffer()), "rete", name); return; }
+        if (format === "rete") { await setSource(new Uint8Array(await res.arrayBuffer()), name); sourceDialog("open"); return; }
         const text = await res.text();
         const looksJson = /^\s*[\[{]/.test(text);
         if (looksJson || type.includes("json")) { app.loadText(text, name.endsWith(".json") || name.endsWith(".jsonld") ? name : `${name}.jsonld`, { origin: "url", url }); return; }
         const rdfFormat = format && format !== "jsonld" ? format : type.includes("n-triples") ? "nt" : type.includes("n-quads") ? "nq" : type.includes("trig") ? "trig" : "ttl";
         await importRdf(text, rdfFormat, name);
+    }
+
+    // ── A graph kept at hand: open part of it with a CONSTRUCT, add more of it at any moment ──
+
+    let source = null;                 // { bytes, name, total, classes: [[iri, count]] }
+    const ALL = "CONSTRUCT { ?s ?p ?o }\nWHERE { ?s ?p ?o }";
+    const sourceInput = document.createElement("input");
+    sourceInput.type = "file";
+    sourceInput.accept = ".rete,.ttl,.nt,.nq,.trig,.jsonld,.json";
+    sourceInput.hidden = true;
+    document.body.appendChild(sourceInput);
+    sourceInput.addEventListener("change", async () => {
+        const file = sourceInput.files[0];
+        sourceInput.value = "";
+        if (!file) return;
+        try {
+            const format = Rete.formatFromName(file.name) || "jsonld";
+            app.notify(Rete.getState() === "ready" ? `Reading ${file.name}…` : `Loading the rete engine to read ${file.name}…`, "info");
+            const bytes = format === "rete" ? new Uint8Array(await file.arrayBuffer()) : await Rete.buildBytes(await file.text(), format);
+            await setSource(bytes, file.name);
+            sourceDialog("add");
+        } catch (err) { app.notify(`Could not read ${file.name}: ${err.message}`, "error"); }
+    });
+
+    async function setSource(bytes, name) {
+        const graph = await Rete.openBytes(bytes);
+        const info = graph.info();
+        let classes = [];
+        try {
+            const env = await Rete.queryBytes(bytes, "SELECT ?c (COUNT(?s) AS ?n) WHERE { ?s a ?c } GROUP BY ?c ORDER BY DESC(?n) LIMIT 14");
+            classes = (env.rows || []).map(r => [Rete.parseTerm(r.c).value, Number(Rete.parseTerm(r.n).value) || 0]).filter(c => c[0]);
+        } catch (_) { classes = []; }
+        source = { bytes, name, total: info.quads, classes };
+        return source;
+    }
+
+    function mk(tag, cls, text) {
+        const e = document.createElement(tag);
+        if (cls) e.className = cls;
+        if (text !== undefined) e.textContent = text;
+        return e;
+    }
+
+    /** mode "open": a .rete file was opened. mode "add": bring more into the document. */
+    function sourceDialog(mode) {
+        const old = document.getElementById("source-overlay");
+        if (old) old.remove();
+        const overlay = mk("div", "modal-overlay");
+        overlay.id = "source-overlay";
+        const box = mk("form", "modal source-modal");
+        box.appendChild(mk("h2", "", mode === "open" ? `Open ${source.name}` : "Add from a graph"));
+        box.appendChild(mk("p", "modal-subtitle", `${source.name}: ${source.total.toLocaleString()} triples. Bring all of it, or only what a CONSTRUCT query returns. The graph stays at hand: Open ▾ → Add from a graph brings more later.`));
+        const query = mk("textarea", "wb-input source-query");
+        query.spellcheck = false;
+        query.rows = 7;
+        query.value = source.total > 2000 ? `${ALL}\nLIMIT 2000` : ALL;
+        const chips = mk("div", "source-chips");
+        const chip = (label, title, text) => { const b = mk("button", "wb-mini-btn", label); b.type = "button"; b.title = title; b.addEventListener("click", () => { query.value = text; query.focus(); }); chips.appendChild(b); };
+        chip("Everything", "The whole graph", ALL);
+        chip("Classes and properties", "Only the ontology: classes, properties and what is said about them", "PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>\nPREFIX owl: <http://www.w3.org/2002/07/owl#>\nPREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>\nCONSTRUCT { ?s ?p ?o }\nWHERE {\n  VALUES ?t { owl:Class rdfs:Class owl:ObjectProperty owl:DatatypeProperty rdf:Property owl:Ontology }\n  ?s a ?t ; ?p ?o\n}");
+        source.classes.forEach(([iri, n]) => chip(`${iri.split(/[#/]/).pop() || iri} · ${n}`, `Everything about the ${n} things of type ${iri}`, `CONSTRUCT { ?s ?p ?o }\nWHERE { ?s a <${iri}> ; ?p ?o }${n > 500 ? "\nLIMIT 2000" : ""}`));
+        chip("Around what is here", "What the source says about the things already in the document (edit the IRI)", "CONSTRUCT { ?s ?p ?o }\nWHERE {\n  VALUES ?s { <https://example.org/thing> }\n  ?s ?p ?o\n}");
+        box.appendChild(chips);
+        box.appendChild(query);
+        const status = mk("p", "source-status", "");
+        box.appendChild(status);
+        const actions = mk("div", "wb-actions");
+        const run = async how => {
+            status.className = "source-status";
+            status.textContent = "Running the query…";
+            try {
+                const env = await Rete.queryBytes(source.bytes, query.value);
+                if (env.kind !== "construct") throw new Error("write a CONSTRUCT query: it returns the triples to bring");
+                let triples = env.triples || [];
+                if (!triples.length) { status.textContent = "The query returned no triples."; return; }
+                const limit = RETE_CONFIG.maxImportTriples;
+                const cut = triples.length > limit;
+                if (cut) triples = triples.slice(0, limit);
+                const base = source.name.replace(/\.(rete|ttl|nt|nq|trig|turtle|jsonld|json)$/i, "");
+                if (how === "open") {
+                    app.loadText(JSON.stringify(Rete.triplesToJsonld(triples, {}), null, 2) + "\n", `${base}.jsonld`, { origin: "import" });
+                    app.notify(`Opened ${triples.length} of ${source.total} triples from ${source.name}${cut ? ` (the editor's limit is ${limit})` : ""}. Open ▾ → Add from a graph brings more.`, cut ? "warning" : "success");
+                } else {
+                    // What the document already says, plus what is new.
+                    const mine = await Rete.sparql(app.getTextForEngine(), ALL);
+                    const seen = new Set();
+                    const all = [];
+                    const key = t => (Array.isArray(t) ? t.join(" ") : JSON.stringify(t));
+                    (mine.env.triples || []).forEach(t => { const k = key(t); if (!seen.has(k)) { seen.add(k); all.push(t); } });
+                    const before = all.length;
+                    triples.forEach(t => { const k = key(t); if (!seen.has(k)) { seen.add(k); all.push(t); } });
+                    const added = all.length - before;
+                    if (!added) { status.textContent = `Nothing new: the document already has these ${triples.length} triples.`; return; }
+                    if (!app.replaceText(JSON.stringify(Rete.triplesToJsonld(all, app.getPrefixes()), null, 2) + "\n", `Added ${added} triples from ${source.name}`)) throw new Error("the result could not be applied");
+                    app.notify(`Added ${added} new triple${added === 1 ? "" : "s"} from ${source.name}${triples.length - added ? ` (${triples.length - added} were already here)` : ""}. Ctrl+Z returns.`, "success");
+                }
+                overlay.remove();
+            } catch (err) {
+                status.className = "source-status error";
+                status.textContent = `Could not run it: ${err.message}`;
+            }
+        };
+        const button = (label, cls, fn, title) => { const b = mk("button", cls, label); b.type = "button"; if (title) b.title = title; b.addEventListener("click", fn); actions.appendChild(b); return b; };
+        if (mode === "open") {
+            button("Open the result", "wb-btn primary", () => run("open"), "Replace the document with what the query returns").id = "source-open";
+            button("Add to the document", "wb-btn", () => run("add"), "Keep the document and add what the query returns").id = "source-add";
+        } else {
+            button("Add to the document", "wb-btn primary", () => run("add"), "Keep the document and add what the query returns").id = "source-add";
+            button("Another file…", "wb-btn", () => { overlay.remove(); sourceInput.click(); }, "Take the triples from another .rete or RDF file");
+        }
+        button("Cancel", "wb-btn", () => overlay.remove());
+        box.appendChild(actions);
+        box.addEventListener("submit", e => e.preventDefault());
+        overlay.appendChild(box);
+        overlay.addEventListener("click", e => { if (e.target === overlay) overlay.remove(); });
+        document.body.appendChild(overlay);
+        setTimeout(() => query.focus(), 40);
     }
 
     function openUrlDialog() {
@@ -361,5 +480,5 @@ function createIO(app) {
         }
     });
 
-    return { openFile, openUrl, newDocument, importRdf, ontologyModuleText, baseName };
+    return { openFile, openUrl, newDocument, importRdf, ontologyModuleText, baseName, setSource, sourceDialog, hasSource: () => Boolean(source) };
 }

@@ -448,7 +448,7 @@
         const ok = applyText(text, { fresh: true, remote: opts.remote, via: "open", reason: opts.reason || `Replaced the document with ${name || "another document"}` });
         if (ok) {
             if (opts.remote) editor.clearHistory();
-            layoutManager.applyLayout("force");
+            layoutManager.applyLayout(layoutByView[state.view]);
             setTimeout(() => sigmaInstance.getCamera().animatedReset({ duration: 300 }), 50);
         } else {
             editor.openJsonldEditor(sigmaInstance, null, null);
@@ -1022,7 +1022,7 @@
         state.view = view;
         document.getElementById("toggle-schema").classList.toggle("active", view === "schema");
         render({ keepPositions: false });
-        layoutManager.applyLayout("force");
+        layoutManager.applyLayout(layoutByView[view]);
         setTimeout(() => sigmaInstance.getCamera().animatedReset({ duration: 300 }), 50);
     }
 
@@ -1171,6 +1171,9 @@
     });
 
     // ── App API for modules ──────────────────
+    // The layout each view starts with, and comes back to: the one the person last chose there.
+    const layoutByView = { instances: "areas", schema: "layered" };
+    document.querySelectorAll(".layout-menu-item").forEach(b => b.addEventListener("click", () => { layoutByView[state.view] = b.dataset.layout; }));
     let workbench = null;
     let canvas = null;
     let welcome = null;
@@ -1222,8 +1225,19 @@
         previewConstruct,
         exitPreview,
         isPreview: () => Boolean(state.preview),
+        /** A whole new text for the same document, as one edit of mine (undo returns; places are kept). */
+        replaceText(text, reason) {
+            const turtle = editor.getFormat() === "ttl";
+            if (!turtle) editor.setText(text, { silent: true });
+            const ok = applyText(text, { quiet: true, via: "enrich", reason });
+            if (ok && turtle) refreshTurtleView();
+            return ok;
+        },
+        applyLayout: name => { layoutManager.applyLayout(name); setTimeout(() => sigmaInstance.getCamera().animatedReset({ duration: 300 }), 30); },
+        getLayout: () => layoutManager.getCurrentLayout(),
         /** Where every node of the current view is drawn (graph coordinates; y grows upwards). */
-        nodePositions: () => graph.nodes().map(id => { const a = graph.getNodeAttributes(id); return { id, label: a.label, type: a.nodeType, x: a.x, y: a.y, hidden: Boolean(a.hidden) }; }),
+        nodePositions: () => graph.nodes().map(id => { const a = graph.getNodeAttributes(id); return { id, label: a.label, type: a.nodeType, color: a.originalColor || a.color, x: a.x, y: a.y, hidden: Boolean(a.hidden) }; }),
+        linkPairs: () => graph.edges().map(e => graph.extremities(e)),
         showOnGraph,
         /** Open the workbench's Find with a query (the agent tools show what they search for). */
         findTerms: opts => workbench.findTerms(opts),

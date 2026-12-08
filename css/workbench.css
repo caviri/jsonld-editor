@@ -2903,3 +2903,23 @@ p.welcome-foot { cursor: default; }
 }
 .layout-menu-toggle:hover { background: var(--bg-hover); color: var(--text-primary); }
 .layout-menu-toggle.active { color: var(--accent-text); font-weight: 600; }
+
+/* ── Welcome page: a picture of each graph ── */
+.welcome-thumb {
+    display: block;
+    height: 84px;
+    margin: -3px -6px 6px;
+    border-radius: 7px;
+    background: var(--bg-graph, var(--bg-surface-alt));
+    border: 1px solid var(--border-default);
+    overflow: hidden;
+}
+.welcome-thumb img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.welcome-grid { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); }
+
+/* ── Open part of a graph / add from a graph (CONSTRUCT) ── */
+.source-modal { width: min(640px, calc(100vw - 32px)); }
+.source-query { width: 100%; min-height: 130px; resize: vertical; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre; }
+.source-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 8px; }
+.source-status { min-height: 18px; margin: 6px 0 0; font-size: 12px; color: var(--text-secondary); }
+.source-status.error { color: var(--danger, #dc2626); }

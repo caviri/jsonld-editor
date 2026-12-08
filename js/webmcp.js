@@ -33,7 +33,7 @@ function createAgentTools(app) {
     const KIND_NAMES = { C: "class", O: "object property", D: "datatype property", A: "annotation property", P: "property", T: "datatype", I: "individual" };
     const MAX_TEXT = WEBMCP_CONFIG.maxTextChars || 60000;
 
-    const settings = Object.assign({ expose: true, allowEdits: true, bridge: false, consoleLog: true, follow: true }, readSettings());
+    const settings = Object.assign({ expose: true, allowEdits: true, bridge: false, consoleLog: true, follow: true, quick: false }, readSettings());
     let controller = null;
     let registered = 0;
     let status = "idle";
@@ -1504,6 +1504,123 @@ function createAgentTools(app) {
             summarize: input => `prepared a whiteboard${input.task ? `: ${String(input.task).slice(0, 60)}` : ""}`,
         },
         {
+            name: "quick_add",
+            title: "Add classes, instances and links",
+            description: "The fastest way to grow the graph: any number of classes, instances and links in ONE call and one undoable edit. Names are enough: a class is {label} (or just a string), an instance is {label, type}, a link is {from, property, to}. type, from and to may name something created in the same call (by its label) or anything already in the document (label, prefixed name or IRI). A property that is not known yet is declared as an owl:ObjectProperty in the document's namespace. For descriptions, datatypes or reuse of external vocabularies use create_class / create_property / create_instance / set_property.",
+            write: true,
+            inputSchema: {
+                type: "object",
+                properties: {
+                    classes: { type: "array", description: "Classes to declare: \"Dataset\" or {label, subclass_of?}", items: {} },
+                    instances: { type: "array", description: "Instances to add: {label, type, id?}", items: { type: "object" } },
+                    links: { type: "array", description: "Links to add: {from, property, to}; to may also be a plain value with {value: …}", items: { type: "object" } },
+                    namespace: STR("Namespace IRI or prefix for what is created (default: the document's own namespace)"),
+                },
+            },
+            annotations: { readOnlyHint: false },
+            run: ({ classes = [], instances = [], links = [], namespace }) => {
+                const ns = namespace ? resolveNamespace(namespace) : defaultNamespace();
+                if (!ns) return fail(namespace ? `Unknown namespace "${namespace}".` : "The document has no namespace to create terms in: give one.");
+                if (!classes.length && !instances.length && !links.length) return fail("Nothing to add: give classes, instances or links.");
+                const ctx = context();
+                const dataNs = ctx.base || ns;
+                const OWL = "http://www.w3.org/2002/07/owl#";
+                const RDFS = "http://www.w3.org/2000/01/rdf-schema#";
+                const made = new Map();                       // lower-case label → IRI, for what this call creates
+                const norm = s => String(s || "").trim().toLowerCase();
+                const find = (name, kind) => made.get(`${kind}:${norm(name)}`) || made.get(`any:${norm(name)}`);
+                const skipped = [];
+                const plan = { classes: [], instances: [], properties: [], links: [] };
+                classes.forEach(c => {
+                    const spec = typeof c === "string" ? { label: c } : c || {};
+                    const local = camel(spec.label, true);
+                    if (!local) { skipped.push(`class without a label`); return; }
+                    const iri = ns + local;
+                    made.set(`class:${norm(spec.label)}`, iri);
+                    if (nodeExists(iri)) { skipped.push(`${compact(iri)} already exists`); return; }
+                    plan.classes.push({ iri, label: spec.label, parents: [].concat(spec.subclass_of || []) });
+                });
+                const quiet = fn => { try { return fn() || null; } catch (_) { return null; } };
+                const classIri = name => find(name, "class") || quiet(() => resolveTerms([name], "class")[0]);
+                instances.forEach(i => {
+                    const spec = i || {};
+                    const types = [].concat(spec.type || spec.types || []).map(classIri).filter(Boolean);
+                    if (!types.length) { skipped.push(`${spec.label || spec.id || "an instance"}: unknown type ${JSON.stringify(spec.type || null)}`); return; }
+                    let iri = spec.id ? (resolveTerm(spec.id) || JsonLd.expandIri(ctx, spec.id, { documentRelative: true })) : dataNs + (slug(spec.label) || `node-${Date.now().toString(36)}-${plan.instances.length}`);
+                    if (!JsonLd.isAbsoluteIri(iri)) iri = dataNs + slug(spec.id || spec.label);
+                    made.set(`any:${norm(spec.label || spec.id)}`, iri);
+                    if (nodeExists(iri)) { skipped.push(`${compactNode(iri)} already exists`); return; }
+                    plan.instances.push({ iri, label: spec.label || "", types });
+                });
+                const nodeIri = name => find(name, "any") || find(name, "class") || quiet(() => resolveNode(name));
+                links.forEach(l => {
+                    const spec = l || {};
+                    const from = nodeIri(spec.from);
+                    const to = spec.value !== undefined ? null : nodeIri(spec.to);
+                    if (!from || (spec.value === undefined && !to)) { skipped.push(`link ${spec.from} → ${spec.to}: ${from ? "target" : "source"} not found`); return; }
+                    if (!spec.property) { skipped.push(`link ${spec.from} → ${spec.to}: no property`); return; }
+                    let p = made.get(`prop:${norm(spec.property)}`) || quiet(() => resolveTerm(spec.property));
+                    if (!p || !JsonLd.isAbsoluteIri(p)) {
+                        const local = camel(spec.property, false);
+                        if (!local) { skipped.push(`link ${spec.from} → ${spec.to}: bad property name`); return; }
+                        p = ns + local;
+                        if (!nodeExists(p) && !plan.properties.some(x => x.iri === p)) plan.properties.push({ iri: p, label: spec.property, object: spec.value === undefined });
+                    }
+                    made.set(`prop:${norm(spec.property)}`, p);
+                    plan.links.push({ from, p, to, value: spec.value });
+                });
+                if (!plan.classes.length && !plan.instances.length && !plan.links.length) return fail(`Nothing was added. ${skipped.join("; ")}`);
+                let error = null;
+                const done = app.mutate(w => {
+                    try {
+                        const graph = w.graph();
+                        const byIri = new Map();
+                        graph.forEach(n => { if (n && typeof n === "object" && typeof n["@id"] === "string") { try { byIri.set(JsonLd.expandIri(ctx, n["@id"], { documentRelative: true }), n); } catch (_) { /* odd id */ } } });
+                        const push = (iri, node) => { graph.push(node); byIri.set(iri, node); };
+                        plan.classes.forEach(c => {
+                            const node = { "@id": w.id(c.iri), "@type": w.key(`${OWL}Class`) };
+                            node[w.key(`${RDFS}label`)] = c.label;
+                            const parents = c.parents.map(classIri).filter(Boolean);
+                            if (parents.length) node[w.key(`${RDFS}subClassOf`)] = parents.length === 1 ? { "@id": w.id(parents[0]) } : parents.map(x => ({ "@id": w.id(x) }));
+                            push(c.iri, node);
+                        });
+                        plan.properties.forEach(p => {
+                            const node = { "@id": w.id(p.iri), "@type": w.key(`${OWL}${p.object ? "ObjectProperty" : "DatatypeProperty"}`) };
+                            node[w.key(`${RDFS}label`)] = p.label;
+                            push(p.iri, node);
+                        });
+                        plan.instances.forEach(i => {
+                            const node = { "@id": w.id(i.iri), "@type": i.types.length === 1 ? w.key(i.types[0]) : i.types.map(t => w.key(t)) };
+                            if (i.label) node[w.key(i.types.some(t => t.startsWith("http://schema.org/")) ? "http://schema.org/name" : `${RDFS}label`)] = i.label;
+                            push(i.iri, node);
+                        });
+                        plan.links.forEach(l => {
+                            let node = byIri.get(l.from);
+                            if (!node) { node = { "@id": w.id(l.from) }; push(l.from, node); }
+                            const key = w.key(l.p);
+                            const value = l.to ? { "@id": w.id(l.to) } : l.value;
+                            if (node[key] === undefined) node[key] = value;
+                            else node[key] = [].concat(node[key], [value]);
+                        });
+                        return true;
+                    } catch (err) {
+                        error = err.message;
+                        return false;
+                    }
+                }, { reason: `Added ${plan.classes.length} classes, ${plan.instances.length} instances, ${plan.links.length} links` });
+                if (error) return fail(error);
+                if (!done) return fail("The edit could not be applied (see the editor status).");
+                return ok({
+                    classes: plan.classes.map(c => compact(c.iri)),
+                    instances: plan.instances.map(i => compactNode(i.iri)),
+                    propertiesDeclared: plan.properties.map(p => compact(p.iri)),
+                    links: plan.links.length,
+                    skipped,
+                });
+            },
+            summarize: (input, r) => `added ${(r.classes || []).length} classes, ${(r.instances || []).length} instances, ${r.links || 0} links`,
+        },
+        {
             name: "apply_sketch",
             title: "Apply a sketch",
             description: "Turn the user's whiteboard sketch (the pasted text starting with \"SKETCH RESULT\", or its JSON) into the ontology, as one undoable edit: boxes → owl:Class, attributes → owl:DatatypeProperty (xsd datatypes), arrows → owl:ObjectProperty with domain and range, \"is a\" arrows → rdfs:subClassOf. A class, attribute or link with \"reuse\": \"prefix:Term\" (or named with a prefixed name) reuses that term instead of minting one. Run with dry_run: true first, show the plan and the similar existing terms, then apply.",
@@ -1697,6 +1814,11 @@ function createAgentTools(app) {
     /** Before the tool runs: open where it works and show what it was given. */
     async function followBefore(def, input) {
         caption(`🤖 Agent · ${def.title || def.name}…`, "busy");
+        // Quick: nothing opens and nothing is typed; only the graph shows where the agent is.
+        if (settings.quick) {
+            if (def.name === "describe_node" && input.id) { const iri = resolveNode(input.id); if (iri && app.hasNode(iri)) app.selectNode(iri); }
+            return;
+        }
         const editors = app.tools && app.tools.editors ? app.tools.editors() : {};
         if (def.name === "run_sparql" && input.query) {
             app.setEditorSection("sparql");
@@ -1727,7 +1849,10 @@ function createAgentTools(app) {
         const failed = Boolean(result && result.ok === false);
         if (changes && !failed) {
             const first = changes.added[0] || changes.changed[0];
-            if (first && app.hasNode(first.iri)) {
+            if (settings.quick) {
+                const ids = changes.added.concat(changes.changed).map(c => c.iri).filter(i => app.hasNode(i));
+                if (ids.length === 1) app.selectNode(ids[0]); else if (ids.length && app.showOnGraph) app.showOnGraph(ids.slice(0, 200), { quiet: true });
+            } else if (first && app.hasNode(first.iri)) {
                 app.selectNode(first.iri);
                 if (app.revealInEditor) app.revealInEditor(first.iri);
                 await sleep(900);

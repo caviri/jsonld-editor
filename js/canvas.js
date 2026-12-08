@@ -42,7 +42,8 @@ function createCanvasTools(deps) {
     // grid: thin reference lines behind the graph · pulse: the ring on selection ·
     // vibrate: a tick when a node is picked up and dropped (devices that can) · sound: the same as a soft click.
     // tags: who drew what (shared session) · square: links with right angles instead of straight lines.
-    const settings = Object.assign({ grid: true, pulse: true, vibrate: true, sound: true, tags: true, square: false }, (() => { try { return JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"); } catch (_) { return {}; } })());
+    // areas: a round area behind each class, with the connections between classes drawn as one band.
+    const settings = Object.assign({ grid: true, pulse: true, vibrate: true, sound: true, tags: true, square: false, areas: true }, (() => { try { return JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"); } catch (_) { return {}; } })());
     let textInput = null;
 
     let tool = "select";
@@ -352,12 +353,141 @@ function createCanvasTools(deps) {
     sigmaContainer.insertBefore(edgeLayer, sigmaContainer.firstChild);
     const ectx = edgeLayer.getContext("2d");
     const hideEdge = (edge, data) => Object.assign({}, data, { hidden: true });
+    // With areas on, a link between two classes is drawn pale (the band between the
+    // areas carries it); a link the page has highlighted or dimmed keeps its own look.
+    const paleEdge = (edge, data) => {
+        if (data.hidden || data.color !== data.originalColor || !areaLinksPale) return data;
+        const ends = graph.extremities(edge);
+        if (graph.getNodeAttribute(ends[0], "nodeType") === graph.getNodeAttribute(ends[1], "nodeType")) return data;
+        return Object.assign({}, data, { color: /^#[0-9a-f]{6}$/i.test(data.color) ? `${data.color}3d` : data.color, size: 1 });
+    };
+    let areaLinksPale = false;
+    let layoutBeforeSquare = null;
 
-    function applySquare() {
-        sigma.setSetting("edgeReducer", settings.square ? hideEdge : null);
+    function applyEdgeLook() {
+        sigma.setSetting("edgeReducer", settings.square ? hideEdge : settings.areas ? paleEdge : null);
         const b = document.getElementById("toggle-square-links");
         if (b) { b.classList.toggle("active", settings.square); b.textContent = settings.square ? "┘ Square links ✓" : "┘ Square links"; }
+        const a = document.getElementById("toggle-class-areas");
+        if (a) { a.classList.toggle("active", settings.areas); a.textContent = settings.areas ? "◯ Class areas ✓" : "◯ Class areas"; }
         sigma.refresh();
+    }
+    const applySquare = applyEdgeLook;
+
+    /** Square links read best on rows and columns: lay the graph out in layers, and back when they go. */
+    function setSquare(on) {
+        if (Boolean(on) === settings.square) return;
+        settings.square = Boolean(on);
+        saveSettings();
+        remoteRender = false;                       // my layout: the others get it
+        if (settings.square) { layoutBeforeSquare = app.getLayout(); app.applyLayout("layered"); } else if (layoutBeforeSquare) { app.applyLayout(layoutBeforeSquare); layoutBeforeSquare = null; }
+        applyEdgeLook();
+    }
+
+    function saveSettings() {
+        try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (_) { /* storage blocked */ }
+    }
+
+    // ── Class areas: a soft round area behind the nodes of each class, and one band for
+    //    all the links between two classes. Computed from where the nodes are now, so it
+    //    follows a drag; it reads best with the "Areas by class" layout. ──
+
+    function drawAreas(r) {
+        areaLinksPale = false;
+        if (!settings.areas || !(visible() || app.isPreview())) return;
+        const groups = new Map();
+        graph.forEachNode((id, a) => {
+            if (a.hidden) return;
+            const key = a.nodeType || "Untyped";
+            let g = groups.get(key);
+            if (!g) { g = { type: key, color: a.originalColor || a.color || "#94a3b8", ids: [], sx: 0, sy: 0 }; groups.set(key, g); }
+            const p = toView(a.x, a.y);
+            g.ids.push([id, p.x, p.y]);
+            g.sx += p.x; g.sy += p.y;
+        });
+        if (groups.size < 2) return;
+        const list = [...groups.values()];
+        list.forEach(g => {
+            g.x = g.sx / g.ids.length; g.y = g.sy / g.ids.length;
+            g.r = g.ids.reduce((m, n) => Math.max(m, Math.hypot(n[1] - g.x, n[2] - g.y)), 0) + 30;
+        });
+        // Only when the classes really are apart: areas that overlap a lot say nothing.
+        let overlap = 0; let pairs = 0;
+        for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) { pairs += 1; if (Math.hypot(list[i].x - list[j].x, list[i].y - list[j].y) < Math.max(list[i].r, list[j].r) * 0.9) overlap += 1; }
+        if (pairs && overlap / pairs > 0.34) return;
+        areaLinksPale = true;
+        const dark = document.documentElement.getAttribute("data-theme") === "dark";
+        // The connections between areas: one band per pair of classes, as wide as its links are many.
+        const of = new Map();
+        list.forEach((g, i) => g.ids.forEach(n => of.set(n[0], i)));
+        const bands = new Map();
+        graph.forEachEdge((edge, attrs, s, t) => {
+            const i = of.get(s); const j = of.get(t);
+            if (i === undefined || j === undefined || i === j || attrs.hidden) return;
+            const key = `${i}|${j}`;
+            let b = bands.get(key);
+            if (!b) { b = { i, j, n: 0, labels: new Map() }; bands.set(key, b); }
+            b.n += 1;
+            if (attrs.label) b.labels.set(attrs.label, (b.labels.get(attrs.label) || 0) + 1);
+        });
+        bands.forEach(b => {
+            const a = list[b.i]; const c = list[b.j];
+            const dx = c.x - a.x; const dy = c.y - a.y;
+            const d = Math.hypot(dx, dy) || 1;
+            if (d <= a.r + c.r + 8) return;
+            const ux = dx / d; const uy = dy / d;
+            // The two directions between a pair run side by side.
+            const side = bands.has(`${b.j}|${b.i}`) ? 7 : 0;
+            const x1 = a.x + ux * a.r - uy * side; const y1 = a.y + uy * a.r + ux * side;
+            const x2 = c.x - ux * (c.r + 9) - uy * side; const y2 = c.y - uy * (c.r + 9) + ux * side;
+            const width = Math.min(16, 2 + 3 * Math.log2(1 + b.n));
+            ectx.strokeStyle = dark ? "rgba(226, 232, 240, 0.22)" : "rgba(51, 65, 85, 0.2)";
+            ectx.fillStyle = ectx.strokeStyle;
+            ectx.lineWidth = width;
+            ectx.lineCap = "butt";
+            ectx.beginPath();
+            ectx.moveTo(x1, y1);
+            ectx.lineTo(x2, y2);
+            ectx.stroke();
+            const head = width * 0.9 + 6;
+            ectx.beginPath();
+            ectx.moveTo(x2 + ux * 9, y2 + uy * 9);
+            ectx.lineTo(x2 - ux * (head - 9) - uy * head * 0.7, y2 - uy * (head - 9) + ux * head * 0.7);
+            ectx.lineTo(x2 - ux * (head - 9) + uy * head * 0.7, y2 - uy * (head - 9) - ux * head * 0.7);
+            ectx.closePath();
+            ectx.fill();
+            if (d - a.r - c.r > 70) {
+                const top = [...b.labels.entries()].sort((p, q) => q[1] - p[1])[0];
+                const text = `${b.n} × ${top ? top[0] : "link"}${b.labels.size > 1 ? ` +${b.labels.size - 1}` : ""}`;
+                const mx = (x1 + x2) / 2; const my = (y1 + y2) / 2;
+                ectx.font = "600 10px system-ui, -apple-system, 'Segoe UI', sans-serif";
+                ectx.textAlign = "center";
+                ectx.textBaseline = "middle";
+                const tw = ectx.measureText(text).width + 10;
+                ectx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--bg-graph").trim() || "#fff";
+                ectx.globalAlpha = 0.9;
+                ectx.fillRect(mx - tw / 2, my - 8, tw, 16);
+                ectx.globalAlpha = 1;
+                ectx.fillStyle = dark ? "rgba(226, 232, 240, 0.8)" : "rgba(51, 65, 85, 0.85)";
+                ectx.fillText(text, mx, my);
+            }
+        });
+        list.forEach(g => {
+            if (g.x + g.r < 0 || g.x - g.r > r.width || g.y + g.r < 0 || g.y - g.r > r.height) return;
+            const hex = /^#[0-9a-f]{6}$/i.test(g.color) ? g.color : "#94a3b8";
+            ectx.beginPath();
+            ectx.arc(g.x, g.y, g.r, 0, Math.PI * 2);
+            ectx.fillStyle = `${hex}${dark ? "1f" : "14"}`;
+            ectx.fill();
+            ectx.strokeStyle = `${hex}66`;
+            ectx.lineWidth = 1.5;
+            ectx.stroke();
+            ectx.font = "700 12px system-ui, -apple-system, 'Segoe UI', sans-serif";
+            ectx.textAlign = "center";
+            ectx.textBaseline = "bottom";
+            ectx.fillStyle = hex;
+            ectx.fillText(`${g.type} · ${g.ids.length}`, g.x, g.y - g.r - 5);
+        });
     }
 
     function drawSquareLinks() {
@@ -367,6 +497,10 @@ function createCanvasTools(deps) {
         if (edgeLayer.width !== w || edgeLayer.height !== h) { edgeLayer.width = w; edgeLayer.height = h; }
         ectx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ectx.clearRect(0, 0, r.width, r.height);
+        const paleBefore = areaLinksPale;
+        drawAreas(r);
+        // The links between areas turn pale (or back) with the next frame.
+        if (paleBefore !== areaLinksPale && !settings.square) requestAnimationFrame(() => sigma.refresh());
         if (!settings.square || !visible() && !app.isPreview()) return;
         const labels = sigma.getSetting("renderEdgeLabels");
         const bg = getComputedStyle(document.documentElement).getPropertyValue("--bg-graph").trim() || "#fff";
@@ -640,7 +774,14 @@ function createCanvasTools(deps) {
         sq.id = "toggle-square-links";
         sq.className = "layout-menu-toggle";
         sq.title = "Draw the links with right angles, like the box diagram";
-        sq.addEventListener("click", e => { e.stopPropagation(); settings.square = !settings.square; try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (_) { /* storage blocked */ } applySquare(); });
+        sq.addEventListener("click", e => { e.stopPropagation(); setSquare(!settings.square); });
+        const ar = document.createElement("button");
+        ar.type = "button";
+        ar.id = "toggle-class-areas";
+        ar.className = "layout-menu-toggle";
+        ar.title = "A soft area behind each class and one band for the links between two classes (when the classes are apart)";
+        ar.addEventListener("click", e => { e.stopPropagation(); settings.areas = !settings.areas; saveSettings(); applyEdgeLook(); });
+        layoutMenu.appendChild(ar);
         layoutMenu.appendChild(sq);
     }
 
@@ -1033,7 +1174,8 @@ function createCanvasTools(deps) {
             settings[key] = Boolean(value);
             try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (_) { /* storage blocked */ }
             updateGrid();
-            if (key === "square") applySquare();
+            if (key === "square") { settings.square = !settings.square; setSquare(!settings.square); }
+            if (key === "areas") applyEdgeLook();
             redraw();
             if (key === "sound" && value) { tick("pick"); setTimeout(() => tick("drop"), 260); }
         },

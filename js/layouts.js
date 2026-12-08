@@ -12,7 +12,7 @@ function createLayouts(graph, sigmaInstance) {
     let forceAnimationId = null;
     let forceIterations = 0;
     let layoutRunning = false;
-    let currentLayout = "force";
+    let currentLayout = "areas";
     const stopLayoutBtn = document.getElementById("stop-layout");
     // Told when a layout has put the nodes where they stay (a shared session sends the places to the others).
     const settledListeners = new Set();
@@ -190,6 +190,132 @@ function createLayouts(graph, sigmaInstance) {
                     graph.setNodeAttribute(nodeId, "x", (radius + jitter) * Math.cos(angle));
                     graph.setNodeAttribute(nodeId, "y", (radius + jitter) * Math.sin(angle));
                 });
+            });
+        },
+
+        /**
+         * Areas by class: every class gets its own round area, with its nodes packed
+         * inside (the most connected in the middle). The areas are placed so that
+         * classes with many links between them sit next to each other, and never
+         * overlap. js/canvas.js draws the areas and the connections between them.
+         */
+        areas() {
+            stopForceAnimation();
+            const gap = 46;                      // distance between neighbours inside an area
+            const groups = groupsByType().map(([type, g]) => {
+                const ids = g.ids.slice().sort((a, b) => graph.degree(b) - graph.degree(a) || String(a).localeCompare(String(b)));
+                return { type, ids, r: gap * 0.62 * Math.sqrt(ids.length) + 44, x: 0, y: 0 };
+            });
+            if (!groups.length) return;
+            const of = new Map();
+            groups.forEach((g, i) => g.ids.forEach(id => of.set(id, i)));
+            const weight = new Map();
+            graph.forEachEdge((edge, attrs, s, t) => {
+                const i = of.get(s); const j = of.get(t);
+                if (i === undefined || j === undefined || i === j) return;
+                const key = i < j ? `${i}|${j}` : `${j}|${i}`;
+                weight.set(key, (weight.get(key) || 0) + 1);
+            });
+            // Start on a ring (the biggest classes first), then let linked areas pull
+            // together and touching areas push apart.
+            const ring = groups.reduce((s, g) => s + g.r, 0) / Math.PI + 60;
+            groups.forEach((g, i) => { const a = (2 * Math.PI * i) / groups.length - Math.PI / 2; g.x = ring * Math.cos(a); g.y = ring * Math.sin(a); });
+            const room = 70;
+            for (let it = 0; it < 500; it++) {
+                const pull = 0.03 * (1 - it / 500);
+                weight.forEach((w, key) => {
+                    const [i, j] = key.split("|").map(Number);
+                    const a = groups[i]; const b = groups[j];
+                    const dx = b.x - a.x; const dy = b.y - a.y;
+                    const d = Math.hypot(dx, dy) || 1;
+                    const want = a.r + b.r + room;
+                    const f = ((d - want) / d) * pull * Math.min(3, Math.log2(1 + w));
+                    a.x += dx * f; a.y += dy * f; b.x -= dx * f; b.y -= dy * f;
+                });
+                groups.forEach(g => { g.x *= 0.995; g.y *= 0.995; });
+                for (let i = 0; i < groups.length; i++) {
+                    for (let j = i + 1; j < groups.length; j++) {
+                        const a = groups[i]; const b = groups[j];
+                        let dx = b.x - a.x; let dy = b.y - a.y;
+                        let d = Math.hypot(dx, dy);
+                        if (!d) { dx = 1; dy = 0; d = 1; }
+                        const min = a.r + b.r + room;
+                        if (d >= min) continue;
+                        const push = (min - d) / 2 / d;
+                        a.x -= dx * push; a.y -= dy * push; b.x += dx * push; b.y += dy * push;
+                    }
+                }
+            }
+            groups.forEach(g => {
+                g.ids.forEach((id, k) => {
+                    // A sunflower: even spacing, the first (most connected) in the middle.
+                    const rr = g.ids.length === 1 ? 0 : gap * 0.62 * Math.sqrt(k + 0.5);
+                    const th = k * 2.399963;
+                    graph.setNodeAttribute(id, "x", g.x + rr * Math.cos(th));
+                    graph.setNodeAttribute(id, "y", g.y + rr * Math.sin(th));
+                });
+            });
+        },
+
+        /**
+         * Layers: what a node points to is above it (a class above its subclasses,
+         * an organisation above its members), so the links all run the same way.
+         * Inside a layer, nodes sit under the ones they point to.
+         */
+        layered() {
+            stopForceAnimation();
+            const ids = graph.nodes();
+            if (ids.length > 4000) { layouts.grid(); return; }
+            const rank = new Map();
+            const busy = new Set();
+            const rankOf = start => {
+                // Longest way up, without recursion (deep chains) and without following a loop twice.
+                const stack = [[start, null]];
+                while (stack.length) {
+                    const top = stack[stack.length - 1];
+                    const id = top[0];
+                    if (rank.has(id)) { stack.pop(); continue; }
+                    if (!top[1]) { busy.add(id); top[1] = graph.outNeighbors(id).filter(n => n !== id); top[2] = 0; top[3] = 0; }
+                    if (top[2] < top[1].length) {
+                        const n = top[1][top[2]++];
+                        if (rank.has(n)) top[3] = Math.max(top[3], rank.get(n) + 1);
+                        else if (!busy.has(n)) stack.push([n, null]);
+                        continue;
+                    }
+                    // Children pushed after their first look have a rank now.
+                    top[1].forEach(n => { if (rank.has(n)) top[3] = Math.max(top[3], rank.get(n) + 1); });
+                    rank.set(id, top[3]);
+                    busy.delete(id);
+                    stack.pop();
+                }
+            };
+            ids.forEach(rankOf);
+            const layers = [];
+            ids.forEach(id => { const r = rank.get(id) || 0; (layers[r] = layers[r] || []).push(id); });
+            const pos = new Map();
+            const place = () => layers.forEach(layer => layer && layer.forEach((id, k) => pos.set(id, k - (layer.length - 1) / 2)));
+            layers.forEach(layer => layer && layer.sort((a, b) => String(graph.getNodeAttribute(a, "nodeType")).localeCompare(String(graph.getNodeAttribute(b, "nodeType"))) || String(graph.getNodeAttribute(a, "label")).localeCompare(String(graph.getNodeAttribute(b, "label")))));
+            place();
+            const mean = (id, list) => (list.length ? list.reduce((s, n) => s + pos.get(n), 0) / list.length : pos.get(id));
+            for (let sweep = 0; sweep < 4; sweep++) {
+                // Down: under what I point to. Up: over what points to me.
+                for (let r = 1; r < layers.length; r++) if (layers[r]) { layers[r].sort((a, b) => mean(a, graph.outNeighbors(a)) - mean(b, graph.outNeighbors(b))); place(); }
+                for (let r = layers.length - 2; r >= 0; r--) if (layers[r]) { layers[r].sort((a, b) => mean(a, graph.inNeighbors(a)) - mean(b, graph.inNeighbors(b))); place(); }
+            }
+            const stepX = 150; const stepY = 150;
+            let y = 0;
+            layers.forEach(layer => {
+                if (!layer) return;
+                // A very wide layer is folded into rows, so the picture keeps a readable shape.
+                const perRow = Math.max(10, Math.ceil(Math.sqrt(layer.length) * 2.4));
+                const rows = Math.ceil(layer.length / perRow);
+                layer.forEach((id, k) => {
+                    const row = Math.floor(k / perRow);
+                    const inRow = Math.min(perRow, layer.length - row * perRow);
+                    graph.setNodeAttribute(id, "x", ((k % perRow) - (inRow - 1) / 2) * stepX + (row % 2 ? stepX / 2 : 0));
+                    graph.setNodeAttribute(id, "y", y - row * 80);     // Sigma draws y upwards: the first layer is on top
+                });
+                y -= stepY + (rows - 1) * 80;
             });
         },
 

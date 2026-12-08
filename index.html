@@ -108,6 +108,7 @@
                                 <div class="file-menu" id="menu-open">
                                     <button type="button" data-action="open-file"><strong>File…</strong><span>.jsonld .json · .ttl .nt .nq .trig · .rete</span></button>
                                     <button type="button" data-action="open-url"><strong>From URL…</strong><span>any CORS-enabled JSON-LD, RDF or .rete</span></button>
+                                    <button type="button" data-action="enrich"><strong>Add from a graph (CONSTRUCT)…</strong><span>bring more of a .rete or RDF file into this document</span></button>
                                 </div>
                             </div>
                             <div class="file-menu-wrap">
@@ -253,7 +254,9 @@
                         <div id="layout-toggle-wrapper">
                             <button id="layout-toggle" class="control-btn" title="Change layout" type="button">⊞</button>
                             <div id="layout-menu">
-                                <button class="layout-menu-item active" data-layout="force" title="Force-directed layout" type="button">🔀 Force Atlas</button>
+                                <button class="layout-menu-item active" data-layout="areas" title="Every class in its own area, classes that are linked next to each other, with the connections between areas" type="button">🫧 Areas by class</button>
+                                <button class="layout-menu-item" data-layout="layered" title="Layers: what a node points to is above it, so the links run the same way (good for class hierarchies)" type="button">🪜 Layers</button>
+                                <button class="layout-menu-item" data-layout="force" title="Force-directed layout" type="button">🔀 Force Atlas</button>
                                 <button class="layout-menu-item" data-layout="circular" title="Circular layout" type="button">⭕ Circular</button>
                                 <button class="layout-menu-item" data-layout="radial" title="Radial layout by type" type="button">🎯 Radial</button>
                                 <button class="layout-menu-item" data-layout="hive" title="Hive plot: one axis per class, nodes ordered by how connected they are" type="button">✳️ Hive (by class)</button>

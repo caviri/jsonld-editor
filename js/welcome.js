@@ -77,7 +77,8 @@ function createWelcome(app, deps) {
             list = readIndex();
             try { localStorage.setItem(TEXT_PREFIX + id, text); } catch (__) { return false; }
         }
-        const entry = { id, name, savedAt: new Date().toISOString(), chars: text.length, nodes: nodeCount(text) };
+        // With its picture: the graph as it is on screen now (this is the open document).
+        const entry = { id, name, savedAt: new Date().toISOString(), chars: text.length, nodes: nodeCount(text), thumb: name === state.fileName ? thumbOfScreen() : (old && old.thumb) || null };
         list = [entry].concat(list.filter(d => d.id !== id));
         list.slice(MAX_DOCS).forEach(d => { try { localStorage.removeItem(TEXT_PREFIX + d.id); } catch (_) { /* ignore */ } });
         return writeIndex(list.slice(0, MAX_DOCS));
@@ -99,12 +100,80 @@ function createWelcome(app, deps) {
         document.removeEventListener("keydown", onKey, true);
     }
     function onKey(e) {
-        if (e.key === "Escape" && overlay) { e.stopPropagation(); close(); }
+        if (e.key === "Escape" && overlay && !document.getElementById("settings-overlay")) { e.stopPropagation(); close(); }
     }
 
-    function card(title, sub, meta, onOpen) {
+    // ── A small picture of a graph: its nodes in their colours, grouped by class, and its links ──
+
+    const THUMB_W = 220;
+    const THUMB_H = 110;
+
+    /** Draw nodes [{ x, y, color }] and links [[i, j]] to fit a small canvas; returns a data URL. */
+    function drawThumb(nodes, links) {
+        const cv = document.createElement("canvas");
+        cv.width = THUMB_W * 2;
+        cv.height = THUMB_H * 2;
+        const c = cv.getContext("2d");
+        c.scale(2, 2);
+        if (!nodes.length) return cv.toDataURL("image/png");
+        let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity;
+        nodes.forEach(n => { x0 = Math.min(x0, n.x); x1 = Math.max(x1, n.x); y0 = Math.min(y0, n.y); y1 = Math.max(y1, n.y); });
+        const pad = 12;
+        const k = Math.min((THUMB_W - pad * 2) / Math.max(1, x1 - x0), (THUMB_H - pad * 2) / Math.max(1, y1 - y0));
+        const px = n => (THUMB_W - (x1 - x0) * k) / 2 + (n.x - x0) * k;
+        const py = n => (THUMB_H - (y1 - y0) * k) / 2 + (y1 - n.y) * k;      // y grows upwards in the graph
+        c.strokeStyle = "rgba(100, 116, 139, 0.35)";
+        c.lineWidth = 0.6;
+        c.beginPath();
+        links.slice(0, 1500).forEach(([i, j]) => { if (nodes[i] && nodes[j]) { c.moveTo(px(nodes[i]), py(nodes[i])); c.lineTo(px(nodes[j]), py(nodes[j])); } });
+        c.stroke();
+        const rad = Math.max(1.6, Math.min(4.5, 26 / Math.sqrt(nodes.length)));
+        nodes.slice(0, 2500).forEach(n => { c.fillStyle = n.color || "#94a3b8"; c.beginPath(); c.arc(px(n), py(n), rad, 0, Math.PI * 2); c.fill(); });
+        return cv.toDataURL("image/png");
+    }
+
+    /** The picture of the graph on screen, as it is laid out now. */
+    function thumbOfScreen() {
+        try {
+            const index = new Map();
+            const nodes = [];
+            app.nodePositions().forEach(n => { if (n.hidden || !Number.isFinite(n.x)) return; index.set(n.id, nodes.length); nodes.push({ x: n.x, y: n.y, color: n.color }); });
+            const links = app.linkPairs().map(([s, t]) => [index.get(s), index.get(t)]).filter(p => p[0] !== undefined && p[1] !== undefined);
+            return nodes.length ? drawThumb(nodes, links) : null;
+        } catch (_) { return null; }
+    }
+
+    const docThumbs = new Map();
+    /** The picture of a document that is not open: its nodes grouped by class, each group a small sunflower. */
+    function thumbOfDoc(key, doc) {
+        if (docThumbs.has(key)) return docThumbs.get(key);
+        let url = null;
+        try {
+            const data = buildGraphDataFromModel(JsonLd.buildModel(doc), {}, { showExternal: false, showTypeLinks: false, describeIri: () => null });
+            const groups = new Map();
+            data.nodes.forEach((n, i) => { if (!groups.has(n.nodeType)) groups.set(n.nodeType, []); groups.get(n.nodeType).push(i); });
+            const list = [...groups.values()].sort((a, b) => b.length - a.length);
+            const ring = list.reduce((s, g) => s + 10 * Math.sqrt(g.length) + 10, 0) / Math.PI;
+            const nodes = new Array(data.nodes.length);
+            list.forEach((g, gi) => {
+                const a = (2 * Math.PI * gi) / list.length - Math.PI / 2;
+                const cx = list.length === 1 ? 0 : ring * Math.cos(a) * 1.7; const cy = list.length === 1 ? 0 : ring * Math.sin(a);
+                g.forEach((i, k) => { const rr = 7 * Math.sqrt(k + 0.5); nodes[i] = { x: cx + rr * Math.cos(k * 2.399963), y: cy + rr * Math.sin(k * 2.399963), color: data.nodes[i].color }; });
+            });
+            const at = new Map(data.nodes.map((n, i) => [n.id, i]));
+            url = drawThumb(nodes, data.edges.map(e => [at.get(e.source), at.get(e.target)]).filter(p => p[0] !== undefined && p[1] !== undefined));
+        } catch (_) { url = null; }
+        docThumbs.set(key, url);
+        return url;
+    }
+
+    function card(title, sub, meta, onOpen, thumb) {
         const c = el("div", "welcome-card");
         const b = button("", "welcome-card-main", onOpen);
+        const pic = el("span", "welcome-thumb");
+        const show = url => { if (!url) return; const img = document.createElement("img"); img.alt = ""; img.src = url; pic.innerHTML = ""; pic.appendChild(img); };
+        if (thumb && typeof thumb.then === "function") thumb.then(show, () => {}); else show(thumb);
+        b.appendChild(pic);
         b.appendChild(el("strong", "", title));
         if (sub) b.appendChild(el("span", "welcome-card-sub", sub));
         if (meta) b.appendChild(el("span", "welcome-card-meta", meta));
@@ -119,9 +188,10 @@ function createWelcome(app, deps) {
         const grid = el("div", "welcome-grid");
         const count = doc => (doc && Array.isArray(doc["@graph"]) ? `${doc["@graph"].length} node${doc["@graph"].length === 1 ? "" : "s"}` : "");
         Object.entries(typeof DOCUMENT_TEMPLATES === "undefined" ? {} : DOCUMENT_TEMPLATES).forEach(([kind, t]) => {
-            grid.appendChild(card(t.title, t.description, count(t.doc), () => { close(); io.newDocument(kind); }));
+            grid.appendChild(card(t.title, t.description, count(t.doc), () => { close(); io.newDocument(kind); }, thumbOfDoc(`template:${kind}`, t.doc)));
         });
-        grid.appendChild(card("Open Pulse sample", "A research software graph: people, organisations, repositories and their links", "data/sample.jsonld.json", () => { close(); io.newDocument("sample"); }));
+        const sample = docThumbs.has("sample") ? docThumbs.get("sample") : fetch("data/sample.jsonld.json").then(res => res.json()).then(doc => thumbOfDoc("sample", doc));
+        grid.appendChild(card("Open Pulse sample", "A research software graph: people, organisations, repositories and their links", "data/sample.jsonld.json", () => { close(); io.newDocument("sample"); }, sample));
         sec.appendChild(grid);
         return sec;
     }
@@ -144,7 +214,7 @@ function createWelcome(app, deps) {
                     if (!text) { notify("This graph is no longer in the browser's storage.", "warning"); forget(d.id); render(); return; }
                     close();
                     app.loadText(text, d.name);
-                });
+                }, d.thumb || null);
                 if (d.name === state.fileName && !shared) c.classList.add("current");
                 const del = button("✕", "welcome-card-del", ev => {
                     ev.stopPropagation();
@@ -309,6 +379,7 @@ function createWelcome(app, deps) {
         if (agents && agents.setSetting) {
             const s = agents.getStatus().settings;
             row("Follow the agent", "Show what an AI agent's calls do as they happen (a second or two slower)", s.follow, on => agents.setSetting("follow", on));
+            row("Quick agent", "With Follow the agent on: nothing opens and nothing is typed, calls run at full speed and only the graph shows what changed", s.quick, on => agents.setSetting("quick", on));
             row("Let agents edit the document", "Off: agents can only read, search, query and validate", s.allowEdits, on => agents.setSetting("allowEdits", on));
         }
         sec.appendChild(list);
@@ -372,7 +443,12 @@ function createWelcome(app, deps) {
         const left = el("div", "welcome-col");
         left.append(examplesSection(), librarySection(), togetherSection());
         const right = el("div", "welcome-col");
-        right.append(toolsSection(), settingsSection());
+        right.appendChild(toolsSection());
+        const more = el("div", "welcome-actions");
+        const gear = button("⚙️ Settings…", "wb-btn", openSettings, "Theme, grid, sounds, tooltips, links, the agent switches…");
+        gear.id = "welcome-settings-btn";
+        more.appendChild(gear);
+        right.appendChild(more);
         cols.append(left, right);
         box.appendChild(cols);
         box.appendChild(el("p", "welcome-foot", "🏠 next to the title brings this page back. Settings are kept in this browser."));

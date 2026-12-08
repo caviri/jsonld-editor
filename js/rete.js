@@ -119,6 +119,12 @@ const Rete = (function () {
         return env.triples || [];
     }
 
+    /** Run a SPARQL query on .rete bytes; returns the engine's answer ({ kind, rows | triples … }). */
+    async function queryBytes(bytes, query) {
+        const r = await ensure();
+        return JSON.parse(r.wasm.query(bytes, query, "json"));
+    }
+
     // ── N-Triples term tokens ─────────────────
 
     function unescapeNt(s) {
@@ -636,6 +642,7 @@ SELECT ?t ?type ?label ?comment ?domain ?range ?super WHERE {
         onStatus,
         getState,
         buildBytes,
+        queryBytes,
         openBytes,
         graphForJsonld,
         invalidate,
