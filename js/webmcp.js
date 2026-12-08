@@ -1571,7 +1571,10 @@ function createAgentTools(app) {
                 } else {
                     const before = def.write ? snapshot() : null;
                     try {
-                        result = await def.run(input || {});
+                        // Live collaboration attributes the edit to "agent" (via this person).
+                        result = await (app.withActor
+                            ? app.withActor({ via: "agent", tool: def.name, what: def.summarize ? null : def.name.replace(/_/g, " ") }, () => def.run(input || {}))
+                            : def.run(input || {}));
                     } catch (err) {
                         result = fail(err && err.message ? err.message : String(err));
                     }

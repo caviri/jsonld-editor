@@ -1,0 +1,623 @@
+/* ==============================================
+   JSON-LD Graph Visualization — Canvas tools
+   ==============================================
+
+   What the mouse does on the network graph, beyond selecting:
+
+     tools        select & pan (default) · move nodes · draw · erase drawings.
+                  Changed with the ✏️ / ✋ buttons or the right-click menu.
+     drawing      freehand strokes over the graph, kept in graph coordinates:
+                  they move and zoom with the nodes.
+     menu         right-click: add a class / instance / property where the
+                  mouse is, the actions of the node under it, the tools, the
+                  pen colour, clear the drawings, cast my view.
+     pulse        a ring that grows and comes back around a node when someone
+                  selects it.
+
+   In a shared session (collab/client.js gives a `shared` adapter) the node
+   positions, the drawings, everyone's mouse and "cast my view" are shared:
+   positions have to be, or a stroke or a mouse would point at different
+   things on each screen. Alone, drawings live in memory until the page closes.
+
+   Names and labels of other people are only inserted with textContent.
+*/
+
+function createCanvasTools(deps) {
+    const { app, graph, sigma, ui, state, notify } = deps;
+    const container = document.getElementById("graph-container");
+    const sigmaContainer = document.getElementById("sigma-container");
+    const PEN_COLORS = ["#e11d48", "#2563eb", "#059669", "#d97706", "#7c3aed", "#111827"];
+    const MAX_POINTS = 400;
+    const MAX_STROKES = 600;
+    const TOOLS = [
+        ["select", "🖱️", "Select and pan", "Click selects a node, drag moves the view"],
+        ["move", "✋", "Move nodes", "Drag a node to put it somewhere else"],
+        ["pen", "✏️", "Draw", "Draw on the canvas; the drawing stays with the graph"],
+        ["eraser", "🧽", "Erase drawings", "Drag over a drawing to remove it"],
+    ];
+
+    let tool = "select";
+    let penColor = PEN_COLORS[0];
+    let penColorChosen = false;
+    let shared = null;                 // the shared session's adapter, or null when editing alone
+    let localStrokes = [];             // drawings when alone
+    let drawing = null;                // { pts: [viewport x, y, …] } while the pen is down
+    let erasing = false;
+    let hovered = null;
+    let pending = null;                // where the next new node goes: { x, y, v, at }
+    let placed = [];
+    let menu = null;
+    let lastCast = null;               // my view before someone cast theirs
+    const pulses = [];                 // { id, color, start }
+    let pulseFrame = null;
+
+    // ── Layers over the graph ──
+
+    const ink = document.createElement("canvas");
+    ink.id = "ink-layer";
+    const cursorLayer = document.createElement("div");
+    cursorLayer.id = "cursor-layer";
+    container.insertBefore(cursorLayer, sigmaContainer.nextSibling);
+    container.insertBefore(ink, cursorLayer);
+    const ctx = ink.getContext("2d");
+    const castBox = document.createElement("div");
+    castBox.id = "cast-notice";
+    castBox.hidden = true;
+    container.appendChild(castBox);
+
+    const view = () => state.view;
+    const visible = () => !app.isDiagram();
+    const toGraph = (x, y) => sigma.viewportToGraph({ x, y });
+    const toView = (x, y) => sigma.graphToViewport({ x, y });
+    const round = n => Math.round(n * 10) / 10;
+
+    function strokes() {
+        return shared ? shared.strokes() : localStrokes;
+    }
+
+    function resize() {
+        const r = container.getBoundingClientRect();
+        const dpr = window.devicePixelRatio || 1;
+        const w = Math.max(1, Math.round(r.width * dpr));
+        const h = Math.max(1, Math.round(r.height * dpr));
+        if (ink.width !== w || ink.height !== h) { ink.width = w; ink.height = h; }
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    // ── Drawing ──
+
+    function strokePath(points, color, width) {
+        if (points.length < 4) {
+            // A dot.
+            ctx.fillStyle = color;
+            ctx.beginPath();
+            ctx.arc(points[0], points[1], width * 0.8, 0, Math.PI * 2);
+            ctx.fill();
+            return;
+        }
+        ctx.strokeStyle = color;
+        ctx.lineWidth = width;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.beginPath();
+        ctx.moveTo(points[0], points[1]);
+        for (let i = 2; i < points.length - 2; i += 2) {
+            // Through the midpoints: a smooth line from few points.
+            ctx.quadraticCurveTo(points[i], points[i + 1], (points[i] + points[i + 2]) / 2, (points[i + 1] + points[i + 3]) / 2);
+        }
+        ctx.lineTo(points[points.length - 2], points[points.length - 1]);
+        ctx.stroke();
+    }
+
+    function viewportPoints(s) {
+        const out = new Array(s.pts.length);
+        for (let i = 0; i < s.pts.length; i += 2) {
+            const p = toView(s.pts[i], s.pts[i + 1]);
+            out[i] = p.x;
+            out[i + 1] = p.y;
+        }
+        return out;
+    }
+
+    function nodeRadius(id) {
+        const size = graph.getNodeAttribute(id, "size") || 8;
+        return typeof sigma.scaleSize === "function" ? sigma.scaleSize(size) : size;
+    }
+
+    function redraw() {
+        resize();
+        const r = container.getBoundingClientRect();
+        ctx.clearRect(0, 0, r.width, r.height);
+        if (!visible()) return;
+        const v = view();
+        strokes().forEach(s => { if (s.v === v && s.pts && s.pts.length >= 2) strokePath(viewportPoints(s), s.c || "#e11d48", s.w || 3); });
+        if (drawing) strokePath(drawing.pts, penColor, 3);
+
+        // Selection pulses: a ring that grows, then comes back to the node.
+        const now = performance.now();
+        for (let i = pulses.length - 1; i >= 0; i--) {
+            const p = pulses[i];
+            const t = (now - p.start) / 650;
+            if (t >= 1 || !graph.hasNode(p.id)) { pulses.splice(i, 1); continue; }
+            const a = graph.getNodeAttributes(p.id);
+            const c = toView(a.x, a.y);
+            const base = nodeRadius(p.id) + 3;
+            const grow = Math.sin(Math.PI * t);          // 0 → 1 → 0
+            ctx.beginPath();
+            ctx.arc(c.x, c.y, base + grow * Math.max(14, base * 1.6), 0, Math.PI * 2);
+            ctx.strokeStyle = p.color;
+            ctx.globalAlpha = 0.85 - 0.45 * grow;
+            ctx.lineWidth = 2 + 2 * grow;
+            ctx.stroke();
+            ctx.globalAlpha = 1;
+        }
+        if (pulses.length && !pulseFrame) pulseFrame = requestAnimationFrame(() => { pulseFrame = null; redraw(); });
+    }
+
+    /** A ring grows around the node and comes back: someone selected it. */
+    function pulse(id, color) {
+        if (!id || !graph.hasNode(id) || !visible()) return;
+        if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+        for (let i = pulses.length - 1; i >= 0; i--) if (pulses[i].id === id && pulses[i].color === color) pulses.splice(i, 1);
+        pulses.push({ id, color: color || "#2563eb", start: performance.now() });
+        redraw();
+    }
+
+    function localPoint(e) {
+        const r = container.getBoundingClientRect();
+        return { x: e.clientX - r.left, y: e.clientY - r.top };
+    }
+
+    /** Fewer points, the same line: drop the ones closer than `min` px, then thin out to MAX_POINTS. */
+    function simplify(points, min) {
+        const out = [points[0], points[1]];
+        for (let i = 2; i < points.length; i += 2) {
+            const dx = points[i] - out[out.length - 2];
+            const dy = points[i + 1] - out[out.length - 1];
+            if (dx * dx + dy * dy >= min * min || i === points.length - 2) out.push(points[i], points[i + 1]);
+        }
+        const n = out.length / 2;
+        if (n <= MAX_POINTS) return out;
+        const step = n / MAX_POINTS;
+        const thin = [];
+        for (let k = 0; k < MAX_POINTS; k++) { const i = Math.min(n - 1, Math.round(k * step)) * 2; thin.push(out[i], out[i + 1]); }
+        thin.push(out[out.length - 2], out[out.length - 1]);
+        return thin;
+    }
+
+    function addStroke(viewportPts) {
+        const pts = simplify(viewportPts, 2);
+        const g = [];
+        for (let i = 0; i < pts.length; i += 2) { const p = toGraph(pts[i], pts[i + 1]); g.push(round(p.x), round(p.y)); }
+        const s = { id: Math.random().toString(36).slice(2, 10), v: view(), c: penColor, w: 3, pts: g };
+        if (strokes().length >= MAX_STROKES) { notify("The canvas is full of drawings: erase some first.", "warning"); return; }
+        if (shared) shared.addStroke(s);
+        else localStrokes.push(s);
+        redraw();
+    }
+
+    function eraseAt(x, y) {
+        const v = view();
+        const hit = [];
+        strokes().forEach(s => {
+            if (s.v !== v) return;
+            const p = viewportPoints(s);
+            for (let i = 0; i < p.length; i += 2) {
+                const ax = p[i]; const ay = p[i + 1];
+                const bx = i + 2 < p.length ? p[i + 2] : ax; const by = i + 3 < p.length ? p[i + 3] : ay;
+                // Distance from the pointer to this piece of the line.
+                const dx = bx - ax; const dy = by - ay;
+                const len = dx * dx + dy * dy;
+                const t = len ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / len)) : 0;
+                const ex = ax + t * dx - x; const ey = ay + t * dy - y;
+                if (ex * ex + ey * ey <= 100) { hit.push(s.id); return; }
+            }
+        });
+        if (!hit.length) return;
+        if (shared) shared.removeStrokes(hit);
+        else localStrokes = localStrokes.filter(s => !hit.includes(s.id));
+        redraw();
+    }
+
+    function clearDrawings() {
+        const v = view();
+        if (shared) shared.removeStrokes(strokes().filter(s => s.v === v).map(s => s.id));
+        else localStrokes = localStrokes.filter(s => s.v !== v);
+        redraw();
+    }
+
+    ink.addEventListener("pointerdown", e => {
+        if (e.button !== 0) return;
+        closeMenu();
+        const p = localPoint(e);
+        ink.setPointerCapture(e.pointerId);
+        if (tool === "pen") drawing = { pts: [p.x, p.y] };
+        else if (tool === "eraser") { erasing = true; eraseAt(p.x, p.y); }
+        e.preventDefault();
+    });
+    ink.addEventListener("pointermove", e => {
+        const p = localPoint(e);
+        if (drawing) {
+            const n = drawing.pts.length;
+            if (Math.abs(p.x - drawing.pts[n - 2]) + Math.abs(p.y - drawing.pts[n - 1]) >= 1.5) { drawing.pts.push(p.x, p.y); redraw(); }
+        } else if (erasing) eraseAt(p.x, p.y);
+    });
+    const endStroke = () => {
+        if (drawing) { const pts = drawing.pts; drawing = null; addStroke(pts); }
+        erasing = false;
+    };
+    ink.addEventListener("pointerup", endStroke);
+    ink.addEventListener("pointercancel", endStroke);
+    // The drawing layer covers the graph while a pen is held: the wheel still zooms.
+    ink.addEventListener("wheel", e => {
+        e.preventDefault();
+        const cam = sigma.getCamera();
+        if (e.deltaY < 0) cam.animatedZoom({ duration: 120 }); else cam.animatedUnzoom({ duration: 120 });
+    }, { passive: false });
+
+    // ── Tools ──
+
+    const drawBtn = document.getElementById("toggle-draw");
+    const dragBtn = document.getElementById("toggle-drag");
+
+    function setTool(next) {
+        if (!TOOLS.some(t => t[0] === next)) return;
+        tool = next;
+        drawing = null;
+        erasing = false;
+        ui.setDragMode(tool === "move");
+        container.dataset.tool = tool;
+        if (drawBtn) drawBtn.classList.toggle("active", tool === "pen" || tool === "eraser");
+        if (drawBtn) drawBtn.textContent = tool === "eraser" ? "🧽" : "✏️";
+        if (shared && !penColorChosen) penColor = shared.user().color || penColor;
+    }
+
+    if (drawBtn) drawBtn.addEventListener("click", () => setTool(tool === "pen" || tool === "eraser" ? "select" : "pen"));
+    // The ✋ button keeps working: it is the "move nodes" tool.
+    if (dragBtn) dragBtn.addEventListener("click", () => setTimeout(() => { tool = ui.isDragMode() ? "move" : "select"; container.dataset.tool = tool; if (drawBtn) { drawBtn.classList.remove("active"); drawBtn.textContent = "✏️"; } }, 0));
+    document.addEventListener("keydown", e => {
+        if (e.key !== "Escape") return;
+        if (menu) { closeMenu(); return; }
+        if (tool !== "select" && !document.querySelector(".modal-overlay:not(.hidden)")) setTool("select");
+    });
+
+    // ── Right-click menu ──
+
+    function el(tag, className, text) {
+        const e = document.createElement(tag);
+        if (className) e.className = className;
+        if (text !== undefined) e.textContent = text;
+        return e;
+    }
+
+    function closeMenu() {
+        if (menu) { menu.remove(); menu = null; }
+    }
+
+    function addHere(kind, at, node) {
+        // The new node lands where the menu was opened.
+        pending = { x: at.x, y: at.y, v: view(), at: Date.now() };
+        const spec = { kind };
+        if (node && kind === "C") spec.super = [node];
+        if (node && kind === "I") spec.type = [node];
+        app.newTerm(spec);
+        notify("Fill in the name in the workbench and click Create: the node appears where you clicked.", "info");
+    }
+
+    function openMenu(e) {
+        closeMenu();
+        const p = localPoint(e);
+        const at = toGraph(p.x, p.y);
+        const node = hovered && graph.hasNode(hovered) ? hovered : null;
+        menu = el("div", "canvas-menu");
+        const item = (icon, title, fn, opts = {}) => {
+            const b = el("button", `canvas-menu-item${opts.active ? " active" : ""}${opts.danger ? " danger" : ""}`);
+            b.type = "button";
+            b.appendChild(el("span", "canvas-menu-icon", icon));
+            b.appendChild(el("span", "canvas-menu-label", title));
+            if (opts.hint) b.title = opts.hint;
+            b.addEventListener("click", ev => { ev.stopPropagation(); if (opts.keep) fn(b); else { closeMenu(); fn(); } });
+            menu.appendChild(b);
+            return b;
+        };
+        const section = text => menu.appendChild(el("div", "canvas-menu-title", text));
+
+        if (node) {
+            const attrs = graph.getNodeAttributes(node);
+            section(String(attrs.label || node).slice(0, 48));
+            item("◎", "Select", () => ui.selectNode(node));
+            ui.nodeActions(node).forEach(a => item("›", a.label, () => { ui.selectNode(node); ui.runNodeAction(a.id, node); }, { hint: a.title }));
+        }
+        section("Add here");
+        const isClass = node && ((state.model && state.model.nodes.get(node) && state.model.nodes.get(node).types.some(t => t.endsWith("#Class"))) || view() === "schema");
+        item("◆", isClass ? "New subclass…" : "New class…", () => addHere("C", at, isClass ? node : null));
+        item("●", isClass ? "New instance of this class…" : "New instance…", () => addHere("I", at, isClass ? node : null));
+        item("→", "New property…", () => addHere("O", at, null));
+
+        section("Mouse tool");
+        TOOLS.forEach(([id, icon, title, hint]) => item(icon, title, () => setTool(id), { active: tool === id, hint }));
+        const colors = el("div", "canvas-menu-colors");
+        PEN_COLORS.concat(shared && !PEN_COLORS.includes(shared.user().color) ? [shared.user().color] : []).forEach(c => {
+            const sw = el("button", `canvas-swatch${c === penColor ? " active" : ""}`);
+            sw.type = "button";
+            sw.style.background = c;
+            sw.title = "Pen colour";
+            sw.addEventListener("click", ev => { ev.stopPropagation(); penColor = c; penColorChosen = true; closeMenu(); setTool("pen"); });
+            colors.appendChild(sw);
+        });
+        menu.appendChild(colors);
+
+        const mine = strokes().filter(s => s.v === view()).length;
+        if (mine || shared) section("Canvas");
+        if (mine) {
+            item("🗑", shared ? "Clear the drawings (for everyone)" : "Clear the drawings", b => {
+                if (!b.classList.contains("confirm")) { b.classList.add("confirm"); b.querySelector(".canvas-menu-label").textContent = `Really clear ${mine} drawing${mine === 1 ? "" : "s"}?`; return; }
+                closeMenu();
+                clearDrawings();
+            }, { danger: true, keep: true });
+        }
+        if (shared) item("📡", "Cast my view to everyone…", castView, { hint: "The others see the graph as you do: same view, zoom and place" });
+
+        container.appendChild(menu);
+        // Keep it inside the graph area.
+        const r = container.getBoundingClientRect();
+        const m = menu.getBoundingClientRect();
+        menu.style.left = `${Math.max(4, Math.min(p.x, r.width - m.width - 4))}px`;
+        menu.style.top = `${Math.max(4, Math.min(p.y, r.height - m.height - 4))}px`;
+    }
+
+    container.addEventListener("contextmenu", e => {
+        // Only over the graph itself, not over its buttons or panels.
+        if (!visible() || !(e.target === ink || sigmaContainer.contains(e.target))) return;
+        e.preventDefault();
+        openMenu(e);
+    });
+    document.addEventListener("pointerdown", e => { if (menu && !menu.contains(e.target)) closeMenu(); }, true);
+    sigma.on("enterNode", ({ node }) => { hovered = node; });
+    sigma.on("leaveNode", () => { hovered = null; });
+    sigma.getCamera().on("updated", closeMenu);
+
+    // ── Where nodes are: new ones where the menu was, and the same for everyone ──
+
+    ui.setPlacementProvider(id => {
+        const v = view();
+        const s = shared && shared.pos(v, id);
+        if (s) return { x: s[0], y: s[1] };
+        if (pending && pending.v === v && Date.now() - pending.at < 300000) {
+            const p = pending;
+            pending = null;
+            placed.push(id);
+            return { x: p.x, y: p.y };
+        }
+        return null;
+    });
+
+    function positions(ids) {
+        const out = new Map();
+        (ids || graph.nodes()).forEach(id => {
+            if (!graph.hasNode(id)) return;
+            const a = graph.getNodeAttributes(id);
+            if (Number.isFinite(a.x) && Number.isFinite(a.y)) out.set(id, [round(a.x), round(a.y)]);
+        });
+        return out;
+    }
+
+    /** Tell the others where my nodes are (after a layout, a drag, a placed node). */
+    function publish(ids) {
+        if (shared && visible()) shared.setPos(view(), positions(ids));
+    }
+
+    /** The others moved nodes: put mine in the same places. */
+    function adoptPositions() {
+        if (!shared) return;
+        const v = view();
+        let moved = 0;
+        graph.forEachNode((id, a) => {
+            if (id === ui.draggedNode()) return;
+            const s = shared.pos(v, id);
+            if (s && (Math.abs(s[0] - a.x) > 0.05 || Math.abs(s[1] - a.y) > 0.05)) {
+                graph.setNodeAttribute(id, "x", s[0]);
+                graph.setNodeAttribute(id, "y", s[1]);
+                moved += 1;
+            }
+        });
+        if (moved) { ui.stopLayout(); sigma.refresh(); }
+    }
+
+    // A layout I caused is sent to the others. One caused by someone else's edit is not:
+    // their places arrive and mine follow; only nodes nobody placed are filled in.
+    let remoteRender = false;
+    let gapTimer = null;
+    function fillGaps() {
+        if (!shared || !visible()) return;
+        const v = view();
+        const ids = graph.nodes().filter(id => !shared.pos(v, id));
+        if (ids.length) publish(ids);
+    }
+    ui.onLayoutSettled(() => {
+        if (!shared) return;
+        if (!remoteRender) { publish(); return; }
+        adoptPositions();
+        clearTimeout(gapTimer);
+        gapTimer = setTimeout(fillGaps, 600);
+    });
+    // Choosing a layout, stopping it or resetting the view is mine again.
+    ["layout-menu", "stop-layout", "reset-view"].forEach(id => {
+        const b = document.getElementById(id);
+        if (b) b.addEventListener("click", () => { remoteRender = false; }, true);
+    });
+    ui.onNodeMoved(id => publish([id]));
+
+    function afterRender(opts = {}) {
+        remoteRender = Boolean(opts.remote);
+        if (placed.length) { const ids = placed; placed = []; publish(ids); }
+        placeCursors();
+        redraw();
+    }
+
+    // ── Everyone's mouse ──
+
+    const cursorEls = new Map();
+    let lastSent = 0;
+    let sendTimer = null;
+
+    function sendCursor(c) {
+        if (!shared) return;
+        clearTimeout(sendTimer);
+        const wait = 50 - (Date.now() - lastSent);
+        const go = () => { lastSent = Date.now(); if (shared) shared.setCursor(c); };
+        if (wait <= 0 || !c) go(); else sendTimer = setTimeout(go, wait);
+    }
+
+    container.addEventListener("pointermove", e => {
+        if (!shared || !visible()) return;
+        const p = localPoint(e);
+        const g = toGraph(p.x, p.y);
+        sendCursor({ x: round(g.x), y: round(g.y), v: view() });
+    });
+    container.addEventListener("pointerleave", () => sendCursor(null));
+
+    function placeCursors() {
+        const list = shared && visible() ? shared.cursors().filter(c => c.v === view()) : [];
+        const seen = new Set();
+        const r = container.getBoundingClientRect();
+        list.forEach(c => {
+            seen.add(c.key);
+            let node = cursorEls.get(c.key);
+            if (!node) {
+                node = el("div", "remote-cursor");
+                node.appendChild(el("span", "remote-cursor-arrow"));
+                node.appendChild(el("span", "remote-cursor-name"));
+                cursorLayer.appendChild(node);
+                cursorEls.set(c.key, node);
+            }
+            node.style.setProperty("--cursor-color", c.user.color || "#64748b");
+            node.lastChild.textContent = c.user.name;
+            const p = toView(c.x, c.y);
+            const inside = p.x >= -20 && p.y >= -20 && p.x <= r.width + 20 && p.y <= r.height + 20;
+            node.style.display = inside ? "" : "none";
+            node.style.transform = `translate(${p.x}px, ${p.y}px)`;
+        });
+        cursorEls.forEach((node, key) => { if (!seen.has(key)) { node.remove(); cursorEls.delete(key); } });
+    }
+
+    // ── Cast my view ──
+
+    function modal(build) {
+        const overlay = el("div", "modal-overlay");
+        const box = el("div", "modal canvas-cast-modal");
+        overlay.appendChild(box);
+        const close = () => { overlay.remove(); document.removeEventListener("keydown", onKey, true); };
+        const onKey = e => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
+        document.addEventListener("keydown", onKey, true);
+        overlay.addEventListener("click", e => { if (e.target === overlay) close(); });
+        build(box, close);
+        document.body.appendChild(overlay);
+    }
+
+    /** Ask first, then show everyone in the room the graph as I see it. */
+    function castView() {
+        if (!shared) { notify("Casting a view needs a shared session.", "info"); return; }
+        if (!visible()) { notify("Casting works in the network view: leave the box diagram first.", "info"); return; }
+        const others = shared.people();
+        if (!others.length) { notify("Nobody else is in this room right now.", "info"); return; }
+        modal((box, close) => {
+            box.appendChild(el("h2", "", "You are going to cast your view"));
+            const names = others.map(o => o.name);
+            box.appendChild(el("p", "modal-subtitle", `${names.length === 1 ? names[0] : `${names.length} people (${names.slice(0, 6).join(", ")}${names.length > 6 ? "…" : ""})`} will see the graph as you see it now: the same view (${view() === "schema" ? "schema" : "instances"}), zoom and place, with the nodes where you have them.`));
+            box.appendChild(el("p", "modal-subtitle", "Their view moves once. They can go back to their own with one click, and nothing in the document changes."));
+            const actions = el("div", "wb-actions");
+            const go = el("button", "wb-btn primary", "Cast my view");
+            go.type = "button";
+            go.id = "cast-confirm";
+            go.addEventListener("click", () => {
+                close();
+                publish();
+                shared.cast({ v: view(), cam: sigma.getCamera().getState() });
+                notify(`Your view was cast to ${names.length === 1 ? names[0] : `${names.length} people`}.`, "success");
+            });
+            const cancel = el("button", "wb-btn", "Cancel");
+            cancel.type = "button";
+            cancel.addEventListener("click", close);
+            actions.appendChild(go);
+            actions.appendChild(cancel);
+            box.appendChild(actions);
+            setTimeout(() => go.focus(), 30);
+        });
+    }
+
+    /** Someone cast their view: go there, and offer the way back. */
+    function receiveCast(cast) {
+        if (!cast || !cast.cam) return;
+        const before = { v: view(), cam: sigma.getCamera().getState(), diagram: app.isDiagram() };
+        if (!lastCast) lastCast = before;
+        if (app.isDiagram()) app.setDiagram(false);
+        if (cast.v && cast.v !== view()) app.setView(cast.v);
+        // After a change of view the graph is laid out again: wait for it.
+        setTimeout(() => {
+            adoptPositions();
+            sigma.getCamera().animate({ x: cast.cam.x, y: cast.cam.y, ratio: cast.cam.ratio, angle: cast.cam.angle || 0 }, { duration: 500 });
+        }, cast.v && cast.v !== before.v ? 350 : 0);
+        castBox.innerHTML = "";
+        castBox.hidden = false;
+        castBox.appendChild(el("span", "", `${cast.user.name} cast their view to you.`));
+        const back = el("button", "tool-btn", "Back to my view");
+        back.type = "button";
+        back.addEventListener("click", () => {
+            const mine = lastCast;
+            lastCast = null;
+            castBox.hidden = true;
+            if (!mine) return;
+            if (mine.v !== view()) app.setView(mine.v);
+            if (mine.diagram) app.setDiagram(true);
+            setTimeout(() => sigma.getCamera().animate(mine.cam, { duration: 400 }), mine.v !== cast.v ? 350 : 0);
+        });
+        castBox.appendChild(back);
+        const hide = el("button", "tool-btn", "✕");
+        hide.type = "button";
+        hide.title = "Stay here";
+        hide.addEventListener("click", () => { castBox.hidden = true; lastCast = null; });
+        castBox.appendChild(hide);
+        clearTimeout(receiveCast.timer);
+        receiveCast.timer = setTimeout(() => { castBox.hidden = true; lastCast = null; }, 20000);
+    }
+
+    // ── Wiring ──
+
+    sigma.on("afterRender", () => { placeCursors(); redraw(); });
+    window.addEventListener("resize", redraw);
+    // My own selection pulses in the accent colour; the others' in theirs (shared session).
+    ui.onSelectionChange((id, ids) => { if (id && (!ids || ids.length <= 1 || ids[ids.length - 1] === id)) pulse(id, shared ? shared.user().color : "#2563eb"); });
+    setTool("select");
+    redraw();
+
+    return {
+        setTool,
+        getTool: () => tool,
+        tools: () => TOOLS.map(t => ({ id: t[0], title: t[2] })),
+        pulse,
+        castView,
+        clearDrawings,
+        drawings: () => strokes().filter(s => s.v === view()).length,
+        afterRender,
+        onDiagram: () => { closeMenu(); placeCursors(); redraw(); },
+        /** The shared session's adapter (collab/client.js), or null when it ends. */
+        setShared(adapter) {
+            shared = adapter || null;
+            lastCast = null;
+            castBox.hidden = true;
+            if (shared && !penColorChosen) penColor = shared.user().color || penColor;
+            placeCursors();
+            redraw();
+            if (shared) adoptPositions();
+        },
+        /** Something in the shared session changed: "ink", "pos", "cursors", or a cast ("cast", data). */
+        sharedChanged(kind, data) {
+            if (kind === "ink") redraw();
+            else if (kind === "pos") adoptPositions();
+            else if (kind === "cursors") placeCursors();
+            else if (kind === "cast") receiveCast(data);
+            else if (kind === "select") pulse(data.id, data.color);
+        },
+    };
+}

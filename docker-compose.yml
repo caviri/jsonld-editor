@@ -1,0 +1,23 @@
+# docker compose up -d   →   http://localhost:7860
+# Put the secrets in a .env file next to this one (never commit it):
+#   EDITOR_PASSWORD=choose-a-good-one
+#   HF_TOKEN=hf_...            (optional: commit documents to a dataset)
+#   HF_DATASET=you/jsonld-docs (optional)
+services:
+  jsonld-editor:
+    build: .
+    image: jsonld-editor
+    ports:
+      - "7860:7860"
+    environment:
+      EDITOR_PASSWORD: ${EDITOR_PASSWORD:?Set EDITOR_PASSWORD in .env}
+      SESSION_SECRET: ${SESSION_SECRET:-}
+      APP_TITLE: ${APP_TITLE:-JSON-LD Explorer}
+      HF_TOKEN: ${HF_TOKEN:-}
+      HF_DATASET: ${HF_DATASET:-}
+    volumes:
+      - jsonld-data:/data
+    restart: unless-stopped
+
+volumes:
+  jsonld-data:

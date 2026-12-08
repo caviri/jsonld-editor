@@ -19,6 +19,7 @@
     <link rel="stylesheet" href="css/styles.css">
     <link rel="stylesheet" href="css/workbench.css">
     <link rel="stylesheet" href="css/responsive.css">
+    <link rel="stylesheet" href="css/collab.css">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/javascript/javascript.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/sparql/sparql.min.js"></script>
@@ -121,6 +122,7 @@
                                     <button type="button" data-action="export" data-arg="rete"><strong>.rete file…</strong><span>queryable single-file graph + Dataset Card</span></button>
                                 </div>
                             </div>
+                            <button class="file-btn" id="collab-connect-btn" type="button" title="Edit this graph with other people: paste the address of a collaboration server">👥 Together</button>
                             <input type="file" id="file-open-input" accept=".jsonld,.json,.ttl,.nt,.nq,.trig,.rete" hidden>
                         </div>
                         <div id="doc-bar">
@@ -239,7 +241,8 @@
                         <button id="toggle-diagram" class="control-btn" title="Box diagram: nodes as cards joined by right-angled links" type="button">▭</button>
                         <button id="toggle-external" class="control-btn" title="Show referenced IRIs that are not described in the document" type="button">🌐</button>
                         <button id="toggle-type-links" class="control-btn" title="Show rdf:type links from instances to classes" type="button">Ⓣ</button>
-                        <button id="toggle-drag" class="control-btn" title="Toggle drag mode" type="button">✋</button>
+                        <button id="toggle-drag" class="control-btn" title="Move nodes: drag a node to put it somewhere else" type="button">✋</button>
+                        <button id="toggle-draw" class="control-btn" title="Draw on the canvas (right-click the graph for the eraser, colours and more tools)" type="button">✏️</button>
                         <button id="toggle-tooltip" class="control-btn active" title="Toggle tooltips" type="button">💬</button>
                         <button id="toggle-sync" class="control-btn active" title="Toggle table sync on click" type="button">🔗</button>
                         <div id="layout-toggle-wrapper">
@@ -278,7 +281,7 @@
                     <div id="data-panel-resize" title="Drag to resize"></div>
                     <div id="data-panel-header">
                         <h3>📊 Data &amp; tools</h3>
-                        <span id="data-panel-toggle">▲</span>
+                        <span id="data-panel-toggle">▼</span>
                     </div>
                     <div id="data-panel-tabs" role="tablist"></div>
                     <div id="data-panel-content"></div>
@@ -407,6 +410,7 @@
                 <li><span class="feature-icon">⚠</span><div><span class="feature-title">Problems</span> — invalid IRIs, keys that vanish in RDF, undefined prefixes, misspelled vocabulary terms, with one-click fixes.</div></li>
                 <li><span class="feature-icon">⬡</span><div><span class="feature-title">rete</span> — SPARQL and SHACL in the browser, export to <code>.rete</code> (with a Dataset Card), Turtle or N-Triples. <a href="https://github.com/caviri/rete" target="_blank" rel="noopener noreferrer">github.com/caviri/rete</a></div></li>
                 <li><span class="feature-icon">🤖</span><div><span class="feature-title">Agents (WebMCP)</span> — AI agents in your browser can use the editor's tools for you (read, search terms, create, query, validate, export). See the 🤖 Agents tab for status, permissions and an activity log.</div></li>
+                <li><span class="feature-icon">👥</span><div><span class="feature-title">Live collaboration</span> — with a collaboration server (Docker or a Hugging Face Space; paste its address in 👥 Together), several people edit the same graph at once: rooms and invitations, presence, a log of who changed which node, versions, and Ctrl+Z for your own changes only.</div></li>
                 <li><span class="feature-icon">↩</span><div><span class="feature-title">Undo</span> — every edit from the workbench is undoable with <span class="kbd">Ctrl</span>+<span class="kbd">Z</span> in the editor; your work is autosaved in this browser.</div></li>
             </ul>
             <button id="info-dismiss-btn" class="modal-primary" type="button">Got it!</button>
@@ -477,7 +481,9 @@
     <script src="js/tools.js"></script>
     <script src="js/io.js"></script>
     <script src="js/diagram.js"></script>
+    <script src="js/canvas.js"></script>
     <script src="js/webmcp.js"></script>
+    <script src="js/collab-boot.js"></script>
     <script src="js/app.js"></script>
 
 </body>

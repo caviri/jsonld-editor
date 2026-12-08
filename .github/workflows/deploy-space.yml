@@ -1,0 +1,46 @@
+name: Deploy to Hugging Face
+
+# Uploads the app to the Docker Space named by the repository variable HF_SPACE
+# (e.g. you/jsonld-editor), with the secret HF_TOKEN (write access).
+# Optional: variable HF_DATASET, secrets HF_DATASET_TOKEN and EDITOR_PASSWORD.
+# Runs after each release (release.yml) or by hand (Actions → Run workflow).
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-space
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy the Space
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci --omit=dev --no-audit --no-fund
+      - name: Deploy
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_SPACE: ${{ vars.HF_SPACE }}
+          HF_DATASET: ${{ vars.HF_DATASET }}
+          DATASET_TOKEN: ${{ secrets.HF_DATASET_TOKEN }}
+          EDITOR_PASSWORD: ${{ secrets.EDITOR_PASSWORD }}
+        run: |
+          if [ -z "$HF_SPACE" ] || [ -z "$HF_TOKEN" ]; then
+            echo "::warning::Set the variable HF_SPACE and the secret HF_TOKEN to deploy to Hugging Face."
+            exit 0
+          fi
+          node scripts/deploy-space.mjs "$HF_SPACE" --message "Deploy ${GITHUB_REF_NAME} (${GITHUB_SHA::7})"

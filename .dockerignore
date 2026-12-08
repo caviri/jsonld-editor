@@ -1,0 +1,16 @@
+# Only what the Dockerfile copies matters; keep the build context small.
+.git
+.github
+**/node_modules
+server/.collab-data
+server/test
+deploy
+tools
+*.gif
+*.py
+*.md
+!server/README.md
+.env
+.env.*
+.vscode
+.idea

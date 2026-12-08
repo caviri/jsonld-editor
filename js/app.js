@@ -5,6 +5,11 @@
    Owns the document state (text → parsed JSON → JsonLd model → graph data)
    and the editing API the workbench, tools and quick fixes use. Every edit is
    a text replacement in CodeMirror, so Ctrl+Z undoes it.
+
+   With the collaboration server (server/), js/collab-boot.js loads
+   collab/client.js, which shares the document with the others: every local
+   apply is pushed (collab.afterLocalApply), remote changes come back through
+   collabHost.applyRemote, and Ctrl+Z undoes only your own changes.
 */
 
 (async function main() {
@@ -65,6 +70,37 @@
         const typeColor = data.color || "#64748b";
         const { x, y, size } = data;
         const font = settings.labelFont || "sans-serif";
+
+        // Live collaboration: a ring per person who has this node selected (or just changed it).
+        if (data.collabMarks && data.collabMarks.length) {
+            context.save();
+            data.collabMarks.slice(0, 3).forEach((m, i) => {
+                context.strokeStyle = m.color;
+                context.lineWidth = m.flash ? 2 : 2.5;
+                context.setLineDash(m.flash ? [4, 3] : []);
+                context.beginPath();
+                context.arc(x, y, size + 4 + i * 3.5, 0, Math.PI * 2);
+                context.stroke();
+            });
+            const people = [...new Set(data.collabMarks.filter(m => !m.flash).map(m => m.name))];
+            if (people.length) {
+                const tag = people.slice(0, 2).join(", ") + (people.length > 2 ? ` +${people.length - 2}` : "");
+                context.setLineDash([]);
+                context.font = `bold ${Math.max(9, fontSize - 2)}px ${settings.labelFont || "sans-serif"}`;
+                const w = context.measureText(tag).width + 8;
+                const h = Math.max(9, fontSize - 2) + 5;
+                const tx = x + size + 2;
+                const ty = y - size - h - 2;
+                context.fillStyle = data.collabMarks.find(m => !m.flash).color;
+                roundRect(context, tx, ty, w, h, 3);
+                context.fill();
+                context.fillStyle = "#fff";
+                context.textAlign = "left";
+                context.textBaseline = "middle";
+                context.fillText(tag, tx + 4, ty + h / 2 + 0.5);
+            }
+            context.restore();
+        }
 
         if (data.external) {
             context.save();
@@ -293,6 +329,8 @@
         ui.applyGraphData(state.graphData, null, { keepPositions: opts.keepPositions });
         updateViewLabel();
         if (diagram && diagram.isActive()) diagram.render({ keepView: opts.keepPositions, keepPositions: opts.keepPositions });
+        if (canvas) canvas.afterRender({ remote: Boolean(opts.remote) });
+        if (collab) collab.afterRender();
     }
 
     function updateViewLabel() {
@@ -323,7 +361,28 @@
         editor.setProblems(marks);
     }
 
-    /** Parse and render the given text. Returns false (and reports) on invalid JSON. */
+    // ── Live collaboration ───────────────────
+    // collab is set by collab/client.js when the page is served by the
+    // collaboration server; null otherwise (the editor works alone).
+    let collab = null;
+    let actor = null;                 // { via, tool, what } while an agent tool runs
+    let syncedEditorText = null;      // the editor text the shared state last matched
+
+    function withActor(a, fn) {
+        const prev = actor;
+        actor = a;
+        let out;
+        try { out = fn(); } catch (err) { actor = prev; throw err; }
+        if (out && typeof out.then === "function") return out.finally(() => { actor = prev; });
+        actor = prev;
+        return out;
+    }
+
+    /**
+     * Parse and render the given text. Returns false (and reports) on invalid JSON.
+     * opts: fresh (new document), quiet, remote (a change from the others: not
+     * pushed back), via / reason (how and why, for the shared history).
+     */
     function applyText(text, opts = {}) {
         let doc;
         try {
@@ -344,7 +403,7 @@
         }
         Rete.invalidate();
         vocab.setDocumentModel(state.model);
-        render({ keepPositions: !opts.fresh });
+        render({ keepPositions: !opts.fresh, remote: Boolean(opts.remote) });
         relint();
         if (!opts.quiet) {
             const md = state.graphData.metadata;
@@ -353,12 +412,22 @@
         }
         if (workbench) workbench.onDocumentChanged();
         state.lastGoodText = text;
-        autosave();
+        if (!opts.keepEditor) syncedEditorText = editor.getJsonldText();
+        if (!collab) autosave();
+        else if (!opts.remote) {
+            collab.afterLocalApply(doc, {
+                via: opts.via || (actor && actor.via) || "edit",
+                reason: opts.reason || (actor && actor.what) || "",
+                tool: actor && actor.tool,
+            });
+        }
         return true;
     }
 
     function loadText(text, name, opts = {}) {
-        state.fileName = name || state.fileName;
+        // Shared document: opening something else is a choice (new shared document or replace).
+        if (collab && !opts.remote && !opts.replaceShared) return collab.requestLoad(text, name, opts);
+        if (!opts.replaceShared) state.fileName = name || state.fileName;
         document.getElementById("doc-name").textContent = state.fileName;
         document.title = `${state.fileName} — JSON-LD Explorer`;
         if (editor.getFormat() === "ttl") {
@@ -367,8 +436,9 @@
         } else {
             editor.setText(text, { keepPosition: false, silent: true });
         }
-        const ok = applyText(text, { fresh: true });
+        const ok = applyText(text, { fresh: true, remote: opts.remote, via: "open", reason: opts.reason || `Replaced the document with ${name || "another document"}` });
         if (ok) {
+            if (opts.remote) editor.clearHistory();
             layoutManager.applyLayout("force");
             setTimeout(() => sigmaInstance.getCamera().animatedReset({ duration: 300 }), 50);
         } else {
@@ -457,7 +527,7 @@
         const newText = JSON.stringify(writer.root, null, detectIndent(text)) + "\n";
         const orderBefore = graph.order;
         if (!turtle) editor.setText(newText, { silent: true });
-        if (!applyText(newText, { quiet: true })) return false;
+        if (!applyText(newText, { quiet: true, reason: opts.reason || opts.message || "", via: opts.via })) return false;
         if (turtle) refreshTurtleView();
         // New nodes move the layout: fit the view instead of keeping a stale zoom.
         if (graph.order > orderBefore) sigmaInstance.getCamera().animatedReset({ duration: 300 });
@@ -498,7 +568,7 @@
         // Prefer a targeted text insertion (keeps formatting); fall back to a structural edit.
         if (editor.getFormat() !== "ttl" && editor.insertIntoContext(`${JSON.stringify(prefix)}: ${JSON.stringify(namespace)}`)) {
             const text = editor.getJsonldText();
-            if (applyText(text, { quiet: true })) { notify(`Added prefix ${prefix}: <${namespace}>.`, "success"); return true; }
+            if (applyText(text, { quiet: true, reason: `Added prefix ${prefix}:` })) { notify(`Added prefix ${prefix}: <${namespace}>.`, "success"); return true; }
         }
         return mutate(w => { w.addPrefix(prefix, namespace); }, { message: `Added prefix ${prefix}: <${namespace}>.` });
     }
@@ -890,7 +960,7 @@
         if (fmt === "ttl") {
             // Make sure the latest JSON edits are applied before converting.
             const current = editor.getJsonldText();
-            if (current !== state.text && !applyText(current, { quiet: true })) {
+            if (current !== state.text && !applyText(current, { quiet: true, via: "source", reason: "Edited the JSON-LD source" })) {
                 notify("Fix the JSON syntax errors before switching to Turtle.", "error");
                 return;
             }
@@ -918,7 +988,7 @@
             const result = await Rete.importRdf(ttl, "ttl", prefixes);
             if (token !== turtleToken) return false;
             const json = JSON.stringify(result.doc, null, 2) + "\n";
-            const ok = applyText(json, { quiet: true });
+            const ok = applyText(json, { quiet: true, via: "source", reason: "Edited the Turtle source" });
             if (ok) editor.setJsonldStatus(`Applied Turtle: ${result.triples} triples → ${state.model.nodes.size} nodes.`, "success");
             return ok;
         } catch (err) {
@@ -940,6 +1010,7 @@
 
     // ── App API for modules ──────────────────
     let workbench = null;
+    let canvas = null;
     let diagram = null;
     const app = {
         vocab,
@@ -992,7 +1063,13 @@
         getEditorFormat: () => editor.getFormat(),
         getProblems: () => state.problems,
         setDiagram: on => setDiagram(on),
+        /** Open the workbench's Create form (kind "C", "I", "O"…, optionally under a class). */
+        newTerm: spec => workbench.createTerm(spec),
+        getCanvas: () => canvas,
         isDiagram: () => Boolean(diagram && diagram.isActive()),
+        withActor,
+        isCollab: () => Boolean(collab),
+        getCollab: () => collab,
     };
 
     const tools = createTools(app);
@@ -1004,6 +1081,9 @@
     ui.onSelectionChange((id, ids) => diagram.onSelection(id, ids));
     ui.onFiltersChange(() => { if (diagram.isActive()) diagram.render({ keepView: true }); });
 
+    // What the mouse does on the graph: tools, drawing, the right-click menu (js/canvas.js).
+    canvas = createCanvasTools({ app, graph, sigma: sigmaInstance, ui, state, notify });
+
     // Tools for in-browser AI agents (WebMCP): see js/webmcp.js.
     const agents = createAgentTools(app);
     ui.setToolTabs(tools.tabs.concat([agents.tab]));
@@ -1013,6 +1093,7 @@
         document.getElementById("toggle-diagram").classList.toggle("active", on);
         diagram.setActive(on);
         updateViewLabel();
+        if (canvas) canvas.onDiagram(on);
     }
 
     // ── Node actions (details panel) ─────────
@@ -1138,8 +1219,8 @@
         applyTimer = setTimeout(() => {
             if (text.length > 2_000_000) return;
             if (editor.getFormat() === "ttl") { applyTurtle(text); return; }
-            try { JSON.parse(text); } catch (_) { editor.setJsonldStatus("Editing… (invalid JSON — the graph shows the last valid version)", "warning"); return; }
-            applyText(text, { quiet: false });
+            try { JSON.parse(text); } catch (_) { editor.setJsonldStatus(collab ? "Editing… (invalid JSON — your text merges with the others' changes once it is valid)" : "Editing… (invalid JSON — the graph shows the last valid version)", "warning"); return; }
+            applyText(text, { quiet: false, via: "source", reason: "Edited the JSON-LD source" });
         }, editor.getFormat() === "ttl" ? 1000 : 700);
     });
     const autoBtn = editor.jsonldAutoApplyBtn;
@@ -1152,7 +1233,7 @@
     });
     editor.jsonldApplyBtn.addEventListener("click", () => {
         if (editor.getFormat() === "ttl") applyTurtle(editor.getJsonldText());
-        else applyText(editor.getJsonldText());
+        else applyText(editor.getJsonldText(), { via: "source", reason: "Edited the JSON-LD source" });
     });
     editor.jsonldDownloadBtn.addEventListener("click", () => {
         if (editor.getFormat() === "ttl") {
@@ -1298,6 +1379,58 @@
         document.getElementById("mobile-selection-close").addEventListener("click", () => ui.clearSelection());
     })();
 
+    // ── Live collaboration host ──────────────
+    // What collab/client.js may touch. It never edits the text itself: local
+    // edits arrive through applyText, remote ones leave through applyRemote.
+    const collabHost = {
+        app, editor, ui, graph, sigma: sigmaInstance, state, notify,
+        getDiagram: () => diagram,
+        getCanvas: () => canvas,
+        setCollab: c => { collab = c; },
+        /** First load of a shared document. */
+        loadShared(text, name) {
+            state.fileName = name;
+            syncedEditorText = null;
+            return loadText(text, name, { remote: true });
+        },
+        /** The others' changes. keepEditor: the user is typing, leave their text alone. */
+        applyRemote(text, opts = {}) {
+            const turtle = editor.getFormat() === "ttl";
+            if (!opts.keepEditor && !turtle) editor.replaceTextMinimal(text, { silent: true, clearHistory: true });
+            const ok = applyText(text, { remote: true, quiet: true, keepEditor: Boolean(opts.keepEditor) });
+            if (ok && !opts.keepEditor && turtle) refreshTurtleView().then(() => { syncedEditorText = editor.getJsonldText(); });
+            return ok;
+        },
+        /** A whole new document as my own edit (revert, restore a version). */
+        applyLocal(text, opts = {}) {
+            const turtle = editor.getFormat() === "ttl";
+            if (!turtle) editor.setText(text, { silent: true });
+            const ok = applyText(text, { quiet: true, via: opts.via, reason: opts.reason });
+            if (ok && turtle) refreshTurtleView();
+            return ok;
+        },
+        /** Replace the shared document (the user chose to, from New / Open). */
+        replaceWith(text, name) {
+            return loadText(text, name, { replaceShared: true, reason: `Replaced the document with ${name}` });
+        },
+        isEditorDirty: () => syncedEditorText !== null && editor.getJsonldText() !== syncedEditorText,
+        getText: () => state.text,
+        setDocName(name) {
+            state.fileName = name;
+            document.getElementById("doc-name").textContent = name;
+            document.title = `${name} — JSON-LD Explorer`;
+        },
+        /** The node IRI a raw @id / subject of the source stands for. */
+        rawToIri(raw) {
+            if (!raw || !state.model) return null;
+            if (state.model.nodes.has(raw)) return raw;
+            for (const [id, node] of state.model.nodes) if (node.rawForms && node.rawForms.has(raw)) return id;
+            const iri = JsonLd.expandIri(state.model.context, raw, { documentRelative: true });
+            return iri && state.model.nodes.has(iri) ? iri : null;
+        },
+        render: () => render({ keepPositions: true }),
+    };
+
     // ── Initial document ─────────────────────
     let initialText = null;
     let initialName = "sample.jsonld";
@@ -1312,7 +1445,23 @@
     }
     editor.initJsonldEditor("", () => ui.getSelectedNode());
 
-    if (src) {
+    // Served by the collaboration server: the document comes from the shared session.
+    const collabConfig = window.CollabBoot ? await window.CollabBoot.detect() : null;
+    if (collabConfig) {
+        try {
+            await window.CollabBoot.start(collabHost, collabConfig);
+        } catch (err) {
+            console.error(err);
+            notify(`Live collaboration could not start: ${err.message}. You are editing alone.`, "error");
+            collab = null;
+        }
+    } else if (window.CollabBoot && window.CollabBoot.error()) {
+        notify(`${window.CollabBoot.error()} You are editing alone.`, "warning");
+    }
+
+    if (collab) {
+        // Nothing else to load: collab/client.js opened the shared document.
+    } else if (src) {
         try {
             await io.openUrl(src);
             initialText = editor.getJsonldText();
@@ -1320,13 +1469,13 @@
             notify(`Could not open ${src}: ${err.message}`, "error");
         }
     }
-    if (!initialText) {
+    if (!initialText && !collab) {
         try {
             const saved = JSON.parse(localStorage.getItem(AUTOSAVE_KEY) || "null");
             if (saved && typeof saved.text === "string" && saved.text.trim()) { restored = saved; initialText = saved.text; initialName = saved.name || initialName; }
         } catch (_) { restored = null; }
     }
-    if (!initialText) {
+    if (!initialText && !collab) {
         try {
             const response = await fetch("data/sample.jsonld.json");
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -1337,7 +1486,7 @@
             initialName = DOCUMENT_TEMPLATES.ontology.name;
         }
     }
-    if (!src || editor.getJsonldText() !== initialText) {
+    if (!collab && (!src || editor.getJsonldText() !== initialText)) {
         loadText(initialText, initialName);
     }
     if (restored) {

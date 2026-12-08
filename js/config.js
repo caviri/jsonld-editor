@@ -172,8 +172,8 @@ const TERM_SEARCH_SERVICES = {
 // The single-file WebAssembly build, loaded only when a rete feature is used
 // (export .rete, Turtle/N-Triples, SPARQL, SHACL, importing RDF, live vocabularies).
 const RETE_CONFIG = {
-    version: "0.7.8",
-    scriptUrl: "https://cdn.jsdelivr.net/npm/rete-graph@0.7.8/dist/rete-graph.min.js",
+    version: "0.7.11",
+    scriptUrl: "https://cdn.jsdelivr.net/npm/rete-graph@0.7.11/dist/rete-graph.min.js",
     docs: "https://caviri.github.io/rete/docs/",
     playground: "https://caviri.github.io/rete/docs/playground.html",
     // Opening a .rete file larger than this asks before converting it to JSON-LD.

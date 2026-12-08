@@ -1,0 +1,106 @@
+name: Release
+
+# Push a tag like v1.2.0 (git tag v1.2.0 && git push origin v1.2.0):
+#   1. the CI runs;
+#   2. a multi-arch image goes to ghcr.io/<owner>/<repo>:1.2.0, :1.2 and :latest;
+#   3. a GitHub release gets the static site (zip) and the server (tar.gz);
+#   4. the Hugging Face Space is updated, if HF_SPACE and HF_TOKEN are set.
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  image:
+    name: Container image
+    needs: ci
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Stamp the version
+        working-directory: server
+        run: npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version --allow-same-version
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  release:
+    name: GitHub release
+    needs: ci
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Stamp the version
+        working-directory: server
+        run: npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version --allow-same-version
+      - name: Build the archives
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          mkdir -p dist
+          # The editor alone: any static host (GitHub Pages, a folder, python -m http.server).
+          zip -qr "dist/jsonld-editor-static-${TAG}.zip" index.html LICENSE README.md css js data widgets collab
+          # The editor with the collaboration server: node server/index.js, or docker build.
+          tar --exclude='server/node_modules' --exclude='server/.collab-data' -czf "dist/jsonld-editor-server-${TAG}.tar.gz" \
+            index.html LICENSE README.md css js data widgets collab server Dockerfile .dockerignore docker-compose.yml deploy
+          (cd dist && sha256sum -- * > SHA256SUMS)
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}:${TAG#v}"
+          cat > dist/notes.md <<EOF
+          ## Run it
+
+          \`\`\`bash
+          docker run -p 7860:7860 -e EDITOR_PASSWORD=change-me -v jsonld-data:/data ${IMAGE}
+          \`\`\`
+
+          Then open http://localhost:7860, choose a name and enter the password.
+          Without Docker: unpack \`jsonld-editor-server-${TAG}.tar.gz\`, then \`cd server && npm ci --omit=dev && EDITOR_PASSWORD=change-me npm start\`.
+          The static zip is the editor alone (no collaboration), for any static host.
+
+          EOF
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            --title "${GITHUB_REF_NAME}" \
+            --notes-file dist/notes.md \
+            --generate-notes \
+            --verify-tag \
+            dist/*.zip dist/*.tar.gz dist/SHA256SUMS
+
+  space:
+    name: Hugging Face Space
+    needs: [image, release]
+    uses: ./.github/workflows/deploy-space.yml
+    secrets: inherit

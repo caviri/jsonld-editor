@@ -2,6 +2,8 @@
 
 Browser-based editor for [JSON-LD](https://json-ld.org/) graphs and ontologies: design an ontology by **reusing existing vocabularies**, edit instances, validate them, and publish the result as a queryable [rete](https://github.com/caviri/rete) file. Built with **Sigma.js**, **Graphology**, **CodeMirror** and the **rete** WebAssembly engine. No server, no build step: it runs as a static site (GitHub Pages works).
 
+Want to **edit together**? Run the optional collaboration server (Docker, or a Hugging Face Space in one command): people join with a shared password, edit the same graph live, see each other, and every change is logged with who made it. See [Live collaboration](#-live-collaboration).
+
 ![JSON-LD Explorer demo](json-ld-explorer.gif)
 
 ---
@@ -22,6 +24,7 @@ Browser-based editor for [JSON-LD](https://json-ld.org/) graphs and ontologies: 
 | **SHACL** | Generate starter shapes from the ontology (domain/range), the data, or both; load shapes from `.ttl`; keep shapes in the document next to the ontology and instances; validate; see ✓/✗ badges on the graph. |
 | **Export** | JSON-LD, the ontology module alone (for others to reuse), Turtle, N-Triples, N-Quads, **`.rete` with a Dataset Card** (title, licence, creators, keywords), and the **diagram as Mermaid** (`.mmd`, or Markdown with a `mermaid` block that GitHub renders): a `classDiagram` for the schema view, a `flowchart` with one subgraph per group for the instance view — also from the diagram toolbar (⬇ Mermaid). |
 | **Phones & touch** | Below 760 px wide the sidebar, source editor and workbench become full-screen drawers (one at a time; tap the dimmed backdrop to close), the bottom panel becomes a sheet with stacked panes, and a tapped node shows in a small bar with **Details**. The box diagram pans by dragging, **pinch-zooms** and opens the source on a double tap; panel edges resize by touch. Thin themed scrollbars throughout. |
+| **Live collaboration** | With the [collaboration server](server/README.md): shared password sign-in, several people editing the same documents at once (Yjs), presence on the graph, diagram and source, a log of **who changed which node, when, and how**, per-node history, named and automatic versions, Ctrl+Z for your own changes only, and commits to a Hugging Face dataset. |
 | **Agents (WebMCP)** | The editor registers 31 tools with [WebMCP](https://webmachinelearning.github.io/webmcp/) (`document.modelContext`) so AI agents in the browser can work on your behalf: read the document, search vocabularies, create classes/properties/instances, set values, fix problems, query with SPARQL, validate with SHACL, export — and show you a whiteboard in the chat to sketch the ontology. See [Agents](#-agents-webmcp). |
 
 ## 🔗 rete compatibility
@@ -31,6 +34,41 @@ The editor uses [`rete-graph`](https://www.npmjs.com/package/rete-graph) (pinned
 - **Export → .rete file…** builds a `.rete` with an embedded Dataset Card. Host it on any static server with HTTP range requests and query it with `rete query`, Python, JavaScript or the [rete playground](https://caviri.github.io/rete/docs/playground.html).
 - **Open** accepts `.rete` files (local or URL) and converts them to JSON-LD (up to 20,000 triples; configurable).
 - Turtle / N-Triples / N-Quads import and export, the Turtle source view, SPARQL, SHACL, live vocabulary loading and *Verify with rete* all use the same engine, so what you see is what `rete build` will store.
+
+## 👥 Live collaboration
+
+The page is still a static site. It becomes a shared editor with a collaboration server ([`server/`](server/README.md)), either served by it or, from any static copy such as GitHub Pages, by pasting the server's address in **👥 Together** (you are asked for the password next):
+
+- **One canvas.** Everyone has the nodes in the same places (move one with ✋ and it moves for all), sees the others' mouse over the graph, and can **draw** on it (✏️). Right-click the graph for the menu: add a class, instance or property where the mouse is, change the mouse tool (select, move, draw, erase), pick the pen colour, or **cast your view** — after a confirmation, the others see the graph as you do, and can go back to their own. A ring pulses around a node when someone selects it.
+- **Rooms and invitations.** **👥 Team → Rooms** shows every room (a shared document) and who is editing in it now. Open a new room, join another, and invite people: the ones online get a Join button, anyone else a link (with the password) or a **guest link** (no password, that room only, for a limited time).
+- **Join** with the shared password (`EDITOR_PASSWORD`, a secret) and a name and colour of your choice. **📄** lists the shared documents and who is in each (open one, create one from a template, a copy or a file, delete one); the **⋯** menu renames the open document, saves a version and copies an invite link to it. New and Open ask whether to open the file as a new shared document or replace the current one for everyone.
+- **Edit together.** Workbench edits, the source editor and AI-agent tools all write to the same shared graph, merged **node by node, property by property** ([Yjs](https://yjs.dev)): two people changing the same node keep both changes, and the result is always valid JSON-LD. While you type in the source with *Live* off, the others' changes show in the graph and merge with your text when you apply it.
+- **See each other.** Avatars in the sidebar (click one to go where that person is), coloured rings and name tags on the nodes others select, in the network and the box diagram, and their names in the source next to the node they edit. Nodes just changed by someone flash in their colour.
+- **Who did what.** The **👥 Team** tab lists every change: who, when, how (source, workbench, AI agent and tool, undo, revert, restore), the nodes added, changed or removed, and each property before and after; filter by person, node or text, select the nodes, or **revert** a change. The details of a node say who created it, who last edited it and who contributed, with its full history. The server keeps the complete log (`history.jsonl`) under each person's signed-in name.
+- **Undo your own work.** Ctrl+Z (Ctrl+Y to redo) undoes only your own changes, never someone else's.
+- **Versions.** Save a named version; the server also keeps one every 30 minutes of activity. Compare any version with now, restore it (for everyone, logged and undoable) or download it.
+- **Version control on Hugging Face.** With `HF_TOKEN` and `HF_DATASET`, the documents, their history and versions are committed to a dataset every few minutes, with one file per node so the Hub shows **the history of each node**, and commit messages that say who changed what. A restarted server (a free Space) gets its documents back from the dataset.
+
+```bash
+docker run -p 7860:7860 -e EDITOR_PASSWORD=change-me -v jsonld-data:/data ghcr.io/caviri/jsonld-editor:latest
+# or from a clone: docker compose up -d   /   cd server && npm ci && EDITOR_PASSWORD=change-me npm start
+```
+
+**On a Hugging Face Space** (a Docker Space, free hardware is enough):
+
+```bash
+cd server && npm ci
+HF_TOKEN=hf_... node scripts/deploy-space.mjs you/jsonld-editor --password "a good one" \
+    --dataset you/jsonld-documents --dataset-token hf_...
+```
+
+Share the Space link and the password. Every setting (titles, limits, sync interval…) is in [server/README.md](server/README.md). Opening the page with `?solo` uses the editor alone, without the shared session.
+
+## 🚢 CI and releases
+
+- **CI** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) on every push and pull request: every script parses, the server and model tests, two people editing together in headless Chrome, and the Docker image builds and answers.
+- **Releases** ([`release.yml`](.github/workflows/release.yml)): push a tag such as `v1.2.0`. The CI runs, a multi-arch image goes to `ghcr.io/caviri/jsonld-editor` (`1.2.0`, `1.2`, `latest`), and a GitHub release gets the static site (`.zip`, for any static host) and the editor with its server (`.tar.gz`).
+- **Hugging Face** ([`deploy-space.yml`](.github/workflows/deploy-space.yml)): after each release, or by hand from the Actions tab, the Space is updated when the repository variable `HF_SPACE` and the secret `HF_TOKEN` are set (optionally `HF_DATASET`, `HF_DATASET_TOKEN`, `EDITOR_PASSWORD`).
 
 ## 🤖 Agents (WebMCP)
 
@@ -54,7 +92,7 @@ python3 -m http.server 8000     # any static file server
 # or http://localhost:8000/?src=https://example.org/data.jsonld
 ```
 
-Push to GitHub and enable **GitHub Pages** to publish it — no build step.
+Push to GitHub and enable **GitHub Pages** to publish it — no build step. To edit together, run the [collaboration server](#-live-collaboration) instead.
 
 ### Keyboard
 
@@ -65,7 +103,8 @@ Push to GitHub and enable **GitHub Pages** to publish it — no build step.
 | Ctrl+Enter | Apply the editor (also runs SPARQL / SHACL in their tabs) |
 | Ctrl+S | Download the source (JSON-LD or Turtle) |
 | Shift+Alt+F | Format the JSON |
-| Ctrl+Z | Undo, including edits made from the workbench |
+| Ctrl+Z | Undo, including edits made from the workbench (in a shared session: only your own changes) |
+| Ctrl+Y | Redo |
 
 ## 📁 Project structure
 
@@ -74,7 +113,8 @@ Push to GitHub and enable **GitHub Pages** to publish it — no build step.
 ├── css/
 │   ├── styles.css           # Base layout and themes
 │   ├── workbench.css        # Workbench, tools, diagram, editor colours, menus
-│   └── responsive.css       # Scrollbars, touch, phone layout
+│   ├── responsive.css       # Scrollbars, touch, phone layout
+│   └── collab.css           # Shared-session UI (only used with the server)
 ├── js/
 │   ├── config.js            # Optional styling, prefixes, vocabulary catalog, rete pin
 │   ├── jsonld.js            # Small JSON-LD reader: contexts, IRIs, model
@@ -91,7 +131,16 @@ Push to GitHub and enable **GitHub Pages** to publish it — no build step.
 │   ├── io.js                # New / Open / Export, .rete dialog
 │   ├── diagram.js           # Box diagram view (cards, link rows, groups)
 │   ├── webmcp.js            # WebMCP tools for in-browser AI agents
+│   ├── collab-boot.js       # 👥 Together: loads collab/ when the page has a collaboration server
 │   └── app.js               # Wiring and document state
+├── collab/                  # ES modules, loaded only in a shared session
+│   ├── model.js             # The shared graph (Yjs): merge, log, provenance (browser + server)
+│   ├── client.js            # Sync with the editor, presence, undo, versions
+│   └── ui.js                # Sign-in, documents, presence bar, 👥 Team tab
+├── server/                  # Collaboration server (Node, see server/README.md)
+├── deploy/huggingface/      # The Space card (README) used by the deploy script
+├── Dockerfile, docker-compose.yml
+├── .github/workflows/       # CI, release, Hugging Face deploy
 ├── widgets/
 │   └── sketch.html          # Self-contained whiteboard that agents show in the chat
 ├── data/
@@ -115,14 +164,16 @@ Edit `VOCABULARIES` in that script to add or remove a vocabulary. Vocabularies t
 - The JSON-LD reader in `js/jsonld.js` is for visualising and editing. Remote `@context` URLs other than schema.org are fetched if they allow CORS; the rete engine reads inline contexts only.
 - Editing in the Turtle view regenerates the JSON-LD from the triples (prefixes are kept; term aliases and key order are not).
 - The box diagram shows at most 600 nodes; hide types in the sidebar for larger graphs.
+- Shared sessions use one password for everyone; names are chosen, not verified. The server records the signed-in name with every change, but anyone with the password can pick any name.
 - `visualize_jsonld.py` is the original generator of a standalone HTML page and is not used by the app.
 
 ## 🛠 Dependencies (CDN)
 
 - [Graphology](https://graphology.github.io/) 0.25.4 and [Sigma.js](https://www.sigmajs.org/) 2.4.0 (jsDelivr)
 - [CodeMirror](https://codemirror.net/5/) 5.65.16 and add-ons (cdnjs)
-- [rete-graph](https://www.npmjs.com/package/rete-graph) 0.7.8 (jsDelivr, loaded on demand)
+- [rete-graph](https://www.npmjs.com/package/rete-graph) 0.7.11 (jsDelivr, loaded on demand)
 - [@mcp-b/global](https://github.com/WebMCP-org/npm-packages) 6.2.0 (jsDelivr, only if the user connects the MCP-B bridge)
+- Collaboration server only (npm, pinned in `server/package.json`): [Yjs](https://yjs.dev) 13.6, y-websocket 3.1, y-protocols, ws, [@huggingface/hub](https://github.com/huggingface/huggingface.js), and esbuild (bundles Yjs for the browser when the server starts)
 
 ## 📄 License
 

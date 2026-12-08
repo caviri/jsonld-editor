@@ -1,0 +1,5 @@
+{
+  "type": "module",
+  "private": true,
+  "description": "Browser and server modules for live collaboration (see collab/model.js)"
+}

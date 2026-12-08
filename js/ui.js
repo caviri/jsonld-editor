@@ -48,6 +48,10 @@ function createUI(graph, sigmaInstance, layoutManager, editorModule) {
     let draggedNode = null;
     let isDragging = false;
     let dragModeEnabled = false;
+    let dragMoved = false;
+    const nodeMoveListeners = new Set();
+    // Where a node without a place goes (js/canvas.js: where the menu was opened, or where the others have it).
+    let placementProvider = null;
 
     function cssVar(name) {
         return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -349,6 +353,9 @@ function createUI(graph, sigmaInstance, layoutManager, editorModule) {
         });
     }
 
+    // Extra content for the details panel (live collaboration: who made this node).
+    let detailsExtension = null;
+
     function showNodeDetails(nodeId) {
         const attrs = graph.getNodeAttributes(nodeId);
         document.getElementById("details-placeholder").style.display = "none";
@@ -410,6 +417,9 @@ function createUI(graph, sigmaInstance, layoutManager, editorModule) {
                 if (key === "IRI") return;
                 addPropertyItem(propsDiv, key, value);
             });
+        }
+        if (detailsExtension) {
+            try { detailsExtension(nodeId, propsDiv, attrs); } catch (err) { console.error(err); }
         }
     }
 
@@ -662,9 +672,16 @@ function createUI(graph, sigmaInstance, layoutManager, editorModule) {
                 if (p) { graph.setNodeAttribute(id, "x", p.x); graph.setNodeAttribute(id, "y", p.y); reused += 1; }
             });
         }
+        if (placementProvider) {
+            graph.forEachNode(id => {
+                if (previousPositions.has(id)) return;
+                const p = placementProvider(id);
+                if (p) { graph.setNodeAttribute(id, "x", p.x); graph.setNodeAttribute(id, "y", p.y); reused += 1; }
+            });
+        }
         rebuildSidebarAndTables(preferredTab);
-        if (!opts.keepPositions || reused < graph.order) layoutManager.applyLayout(layoutManager.getCurrentLayout(), { warm: opts.keepPositions && reused > 0 });
-        else sigmaInstance.refresh();
+        if (reused < graph.order) layoutManager.applyLayout(layoutManager.getCurrentLayout(), { warm: reused > 0 });
+        else { layoutManager.stopForceAnimation(); sigmaInstance.refresh(); }
 
         if (previousSelection && graph.hasNode(previousSelection)) {
             selectNode(previousSelection);
@@ -748,12 +765,7 @@ function createUI(graph, sigmaInstance, layoutManager, editorModule) {
             layoutMenu.classList.remove("visible");
         });
 
-        toggleDragBtn.addEventListener("click", () => {
-            dragModeEnabled = !dragModeEnabled;
-            toggleDragBtn.classList.toggle("active", dragModeEnabled);
-            dragHint.classList.toggle("visible", dragModeEnabled);
-            if (dragModeEnabled) setTimeout(() => dragHint.classList.remove("visible"), 3000);
-        });
+        toggleDragBtn.addEventListener("click", () => setDragMode(!dragModeEnabled));
         toggleTooltipBtn.addEventListener("click", () => {
             tooltipsEnabled = !tooltipsEnabled;
             toggleTooltipBtn.classList.toggle("active", tooltipsEnabled);
@@ -775,6 +787,8 @@ function createUI(graph, sigmaInstance, layoutManager, editorModule) {
         sigmaInstance.getMouseCaptor().on("mousemovebody", e => {
             if (!isDragging || !draggedNode) return;
             const pos = sigmaInstance.viewportToGraph(e);
+            if (!dragMoved) layoutManager.stopForceAnimation();
+            dragMoved = true;
             graph.setNodeAttribute(draggedNode, "x", pos.x);
             graph.setNodeAttribute(draggedNode, "y", pos.y);
             e.preventSigmaDefault();
@@ -784,8 +798,11 @@ function createUI(graph, sigmaInstance, layoutManager, editorModule) {
         });
         const endDrag = () => {
             if (draggedNode && graph.hasNode(draggedNode)) graph.removeNodeAttribute(draggedNode, "highlighted");
+            const moved = dragMoved && draggedNode && graph.hasNode(draggedNode) ? draggedNode : null;
             isDragging = false;
             draggedNode = null;
+            dragMoved = false;
+            if (moved) nodeMoveListeners.forEach(fn => { try { fn(moved); } catch (err) { console.error(err); } });
             sigmaInstance.getCamera().enable();
         };
         sigmaInstance.getMouseCaptor().on("mouseup", endDrag);
@@ -989,6 +1006,13 @@ function createUI(graph, sigmaInstance, layoutManager, editorModule) {
         document.getElementById("info-btn").addEventListener("click", () => infoOverlay.classList.remove("hidden"));
     }
 
+    function setDragMode(on) {
+        dragModeEnabled = Boolean(on);
+        toggleDragBtn.classList.toggle("active", dragModeEnabled);
+        dragHint.classList.toggle("visible", dragModeEnabled);
+        if (dragModeEnabled) setTimeout(() => dragHint.classList.remove("visible"), 3000);
+    }
+
     // ── Initialize ───────────────────────────
 
     function init(initialGraphData) {
@@ -1007,13 +1031,25 @@ function createUI(graph, sigmaInstance, layoutManager, editorModule) {
         resetHighlight,
         hideNodeDetails,
         setToolTabs,
+        getToolTabs: () => toolTabs.slice(),
         updateToolBadge,
+        setDetailsExtension: fn => { detailsExtension = fn; },
+        refreshNodeDetails: () => { if (selectedNode && selectedSet.size <= 1 && graph.hasNode(selectedNode)) showNodeDetails(selectedNode); },
         openDataTab,
         refreshActiveTool,
         getGraphData: () => graphData,
         getSelectedNode: () => selectedNode,
         getSelectedNodes: () => [...selectedSet],
         setNodeActions: (provider, handler) => { nodeActionsProvider = provider; nodeActionHandler = handler; },
+        nodeActions: id => (graph.hasNode(id) ? nodeActionsProvider(id, graph.getNodeAttributes(id)) || [] : []),
+        runNodeAction: (actionId, id) => { if (graph.hasNode(id)) nodeActionHandler(actionId, id, graph.getNodeAttributes(id)); },
+        setDragMode,
+        isDragMode: () => dragModeEnabled,
+        draggedNode: () => (isDragging ? draggedNode : null),
+        onNodeMoved: fn => nodeMoveListeners.add(fn),
+        setPlacementProvider: fn => { placementProvider = fn; },
+        onLayoutSettled: fn => layoutManager.onSettled(fn),
+        stopLayout: () => layoutManager.stopForceAnimation(),
         onSelectionChange: fn => selectionListeners.add(fn),
         onFiltersChange: fn => filterListeners.add(fn),
         clearSelection: () => { resetHighlight(); hideNodeDetails(); clearTableSelection(); },

@@ -773,6 +773,29 @@ function createDiagram(app, graph) {
         });
     }
 
+    // Live collaboration: an outline and a name tag on the cards other people have selected.
+    let marks = new Map();
+    function drawMarks() {
+        boxes.forEach((box, id) => {
+            if (!box.el) return;
+            box.el.querySelectorAll(".d-collab").forEach(n => n.remove());
+            const list = marks.get(id);
+            if (!list || !list.length) return;
+            list.slice(0, 3).forEach((m, i) => {
+                const pad = 3 + i * 3;
+                el("rect", { class: `d-collab d-collab-ring${m.flash ? " flash" : ""}`, x: -pad, y: -pad, width: box.w + 2 * pad, height: box.h + 2 * pad, rx: 10 + pad, ry: 10 + pad, stroke: m.color }, box.el);
+            });
+            const names = [...new Set(list.filter(m => !m.flash).map(m => m.name))];
+            if (!names.length) return;
+            const text = names.slice(0, 2).join(", ") + (names.length > 2 ? ` +${names.length - 2}` : "");
+            const w = Math.min(box.w, 12 + text.length * 6.2);
+            const tag = el("g", { class: "d-collab d-collab-tag", transform: `translate(${box.w - w},${-17})` }, box.el);
+            el("rect", { width: w, height: 15, rx: 4, ry: 4, fill: list.find(m => !m.flash).color }, tag);
+            const t = el("text", { x: 6, y: 11 }, tag);
+            t.textContent = text;
+        });
+    }
+
     /**
      * What the diagram shows, without drawing it: visible nodes, groups,
      * collapsed groups replaced by one summary node, merged links, card
@@ -1068,6 +1091,7 @@ function createDiagram(app, graph) {
         if (!opts.keepView) fitView(true); else applyView();
         selection = new Set(app.getSelectedNodes ? app.getSelectedNodes() : []);
         highlight();
+        drawMarks();
     }
 
     // ── Interaction ───────────────────────────
@@ -1328,6 +1352,10 @@ function createDiagram(app, graph) {
         onSelection: (id, ids) => {
             selection = new Set(ids || (id ? [id] : []));
             if (active) highlight();
+        },
+        setMarks: map => {
+            marks = map instanceof Map ? map : new Map();
+            if (active) drawMarks();
         },
     };
 }

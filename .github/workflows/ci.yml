@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  syntax:
+    name: Syntax (static site)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Parse every script
+        run: |
+          for f in js/*.js collab/*.js server/index.js server/src/*.js server/scripts/*.mjs; do
+            node --check "$f" || { echo "::error file=$f::does not parse"; exit 1; }
+          done
+      - name: Parse the bundled JSON
+        run: |
+          # shellcheck disable=SC2016  # JavaScript, not shell
+          node -e '
+            const fs = require("fs"), path = require("path");
+            const walk = d => fs.readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]);
+            const files = walk("data").filter(f => f.endsWith(".json"));
+            files.forEach(f => JSON.parse(fs.readFileSync(f, "utf8")));
+            console.log(`${files.length} JSON files parse`);
+          '
+
+  server:
+    name: Collaboration server and browser tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: Unit and server tests
+        run: npm test
+      - name: Two people in Chrome
+        run: npm run test:e2e
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
+
+  docker:
+    name: Docker image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: jsonld-editor:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Start the container and sign in
+        run: |
+          docker run -d --name app -p 7860:7860 -e EDITOR_PASSWORD=ci-secret jsonld-editor:ci
+          for _ in $(seq 1 60); do curl -sf http://127.0.0.1:7860/api/status >/dev/null && break; sleep 1; done
+          curl -sf http://127.0.0.1:7860/api/collab/config | grep -q '"collab":true'
+          curl -sf http://127.0.0.1:7860/ | grep -q 'name="jsonld-editor-collab"'
+          curl -sf http://127.0.0.1:7860/vendor/collab-deps.mjs >/dev/null
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{"name":"CI","password":"wrong"}' http://127.0.0.1:7860/api/login)" = 401
+          curl -sf -X POST -H 'Content-Type: application/json' -d '{"name":"CI","password":"ci-secret"}' http://127.0.0.1:7860/api/login | grep -q '"token"'
+      - name: Container log
+        if: always()
+        run: docker logs app || true

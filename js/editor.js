@@ -19,6 +19,9 @@ function createEditor() {
     let problemLines = [];
     let format = "jsonld";            // "jsonld" | "ttl"
     let turtleSubjectForms = nodeId => [nodeId];
+    let undoHandler = null;           // live collaboration: (kind) => true when it handled undo/redo
+    let presence = [];                // live collaboration: [{ nodeId, name, color }]
+    let presenceMarks = [];
 
     /**
      * Syntax overlay for JSON-LD: absolute IRIs, prefixed names (prefix dimmed),
@@ -459,6 +462,176 @@ function createEditor() {
 
     // ── Text manipulation ─────────────────────
 
+    /**
+     * Line hunks that turn `a` into `b` (Myers diff over lines). Returns
+     * [{ from, to, lines }] on `a`'s lines, or null when the texts differ too
+     * much to be worth it.
+     */
+    function lineHunks(a, b, maxD = 400) {
+        const A = a.split("\n");
+        const B = b.split("\n");
+        let pre = 0;
+        while (pre < A.length && pre < B.length && A[pre] === B[pre]) pre += 1;
+        let suf = 0;
+        while (suf < A.length - pre && suf < B.length - pre && A[A.length - 1 - suf] === B[B.length - 1 - suf]) suf += 1;
+        const a2 = A.slice(pre, A.length - suf);
+        const b2 = B.slice(pre, B.length - suf);
+        const N = a2.length;
+        const Mx = b2.length;
+        if (!N || !Mx) return [{ from: pre, to: pre + N, lines: b2 }];
+        const max = Math.min(N + Mx, maxD);
+        const off = max;
+        const V = new Array(2 * max + 2).fill(0);
+        const trace = [];
+        let done = false;
+        for (let d = 0; d <= max && !done; d += 1) {
+            trace.push(V.slice());
+            for (let k = -d; k <= d; k += 2) {
+                let x = (k === -d || (k !== d && V[off + k - 1] < V[off + k + 1])) ? V[off + k + 1] : V[off + k - 1] + 1;
+                let y = x - k;
+                while (x < N && y < Mx && a2[x] === b2[y]) { x += 1; y += 1; }
+                V[off + k] = x;
+                if (x >= N && y >= Mx) { done = true; break; }
+            }
+        }
+        if (!done) return null;
+        // Walk back to collect the edits.
+        const edits = [];
+        let x = N;
+        let y = Mx;
+        for (let d = trace.length - 1; d > 0; d -= 1) {
+            const Vd = trace[d];
+            const k = x - y;
+            const prevK = (k === -d || (k !== d && Vd[off + k - 1] < Vd[off + k + 1])) ? k + 1 : k - 1;
+            const prevX = Vd[off + prevK];
+            const prevY = prevX - prevK;
+            while (x > prevX && y > prevY) { x -= 1; y -= 1; }
+            if (x === prevX) edits.push({ type: "ins", a: x, b: prevY }); else edits.push({ type: "del", a: prevX, b: y });
+            x = prevX;
+            y = prevY;
+        }
+        edits.reverse();
+        // Group consecutive edits into hunks on a2.
+        const hunks = [];
+        edits.forEach(e => {
+            const last = hunks[hunks.length - 1];
+            const at = e.a;
+            if (last && last.to === at && (e.type === "del" || last.lastB === e.b)) {
+                if (e.type === "del") last.to += 1; else { last.lines.push(b2[e.b]); last.lastB = e.b + 1; }
+                return;
+            }
+            if (last && last.to === at && e.type === "ins") { last.lines.push(b2[e.b]); last.lastB = e.b + 1; return; }
+            hunks.push(e.type === "del" ? { from: at, to: at + 1, lines: [], lastB: e.b } : { from: at, to: at, lines: [b2[e.b]], lastB: e.b + 1 });
+        });
+        return hunks.map(h => ({ from: h.from + pre, to: h.to + pre, lines: h.lines }));
+    }
+
+    /**
+     * Replace the text with as small edits as possible, so the cursor, the
+     * scroll position and folds elsewhere stay put (live collaboration).
+     */
+    function replaceTextMinimal(text, opts = {}) {
+        if (!cm) {
+            jsonldTextarea.value = text;
+            rebuildSourceIndex();
+            return true;
+        }
+        const old = cm.getValue();
+        if (old === text) return false;
+        const hunks = old.length + text.length < 6_000_000 ? lineHunks(old, text) : null;
+        suppressChange = Boolean(opts.silent);
+        cm.operation(() => {
+            if (!hunks) {
+                const last = cm.lastLine();
+                cm.replaceRange(text, { line: 0, ch: 0 }, { line: last, ch: cm.getLine(last).length }, opts.origin || "remote");
+                return;
+            }
+            // Bottom-up, so earlier line numbers stay valid.
+            hunks.slice().reverse().forEach(h => {
+                const lastLine = cm.lastLine();
+                if (h.from === h.to) {
+                    // Insert whole lines before line h.from.
+                    if (h.from > lastLine) cm.replaceRange("\n" + h.lines.join("\n"), { line: lastLine, ch: cm.getLine(lastLine).length }, undefined, opts.origin || "remote");
+                    else cm.replaceRange(h.lines.join("\n") + "\n", { line: h.from, ch: 0 }, undefined, opts.origin || "remote");
+                } else if (h.lines.length) {
+                    const endLine = h.to - 1;
+                    cm.replaceRange(h.lines.join("\n"), { line: h.from, ch: 0 }, { line: endLine, ch: cm.getLine(endLine).length }, opts.origin || "remote");
+                } else if (h.to <= lastLine) {
+                    cm.replaceRange("", { line: h.from, ch: 0 }, { line: h.to, ch: 0 }, opts.origin || "remote");
+                } else if (h.from > 0) {
+                    cm.replaceRange("", { line: h.from - 1, ch: cm.getLine(h.from - 1).length }, { line: lastLine, ch: cm.getLine(lastLine).length }, opts.origin || "remote");
+                } else {
+                    cm.replaceRange("", { line: 0, ch: 0 }, { line: lastLine, ch: cm.getLine(lastLine).length }, opts.origin || "remote");
+                }
+            });
+        });
+        if (cm.getValue() !== text) {
+            // Safety net: never leave a wrong text behind.
+            const last = cm.lastLine();
+            cm.replaceRange(text, { line: 0, ch: 0 }, { line: last, ch: cm.getLine(last).length }, opts.origin || "remote");
+        }
+        if (opts.clearHistory) cm.clearHistory();
+        suppressChange = false;
+        rebuildSourceIndex();
+        return true;
+    }
+
+    /** The raw @id (or Turtle subject) of the innermost node block at the cursor, or null. */
+    function nodeAtCursor() {
+        if (!cm) return null;
+        const line = cm.getCursor().line;
+        let best = null;
+        sourceIndex.blocks.forEach((b, raw) => {
+            if (line < b.startLine || line > b.endLine) return;
+            if (!best || (b.endLine - b.startLine) < (best.b.endLine - best.b.startLine)) best = { raw, b };
+        });
+        return best ? best.raw : null;
+    }
+
+    /** Where the others are: a gutter mark and a name tag on each person's node. */
+    function setPresence(list) {
+        presence = Array.isArray(list) ? list : [];
+        drawPresence();
+    }
+
+    function drawPresence() {
+        if (!cm) return;
+        presenceMarks.forEach(m => m.clear());
+        presenceMarks = [];
+        cm.clearGutter("cm-collab");
+        const byLine = new Map();
+        presence.forEach(p => {
+            const { block } = locateNode(p.nodeId);
+            if (!block) return;
+            if (!byLine.has(block.startLine)) byLine.set(block.startLine, []);
+            byLine.get(block.startLine).push(p);
+        });
+        byLine.forEach((people, line) => {
+            if (line > cm.lastLine()) return;
+            const mark = document.createElement("span");
+            mark.className = "cm-collab-marker";
+            mark.style.background = people[0].color;
+            mark.title = people.map(p => `${p.name} ${p.typing ? "is editing" : "is on"} this node`).join("\n");
+            cm.setGutterMarker(line, "cm-collab", mark);
+            const tag = document.createElement("span");
+            tag.className = "cm-collab-tag";
+            people.forEach(p => {
+                const t = document.createElement("span");
+                t.className = `cm-collab-name${p.typing ? " typing" : ""}`;
+                t.style.background = p.color;
+                t.textContent = p.typing ? `${p.name} ✎` : p.name;
+                tag.appendChild(t);
+            });
+            presenceMarks.push(cm.setBookmark({ line, ch: cm.getLine(line).length }, { widget: tag, insertLeft: true }));
+        });
+    }
+
+    function enablePresenceGutter() {
+        if (!cm) return;
+        const gutters = cm.getOption("gutters") || [];
+        if (!gutters.includes("cm-collab")) cm.setOption("gutters", ["cm-collab"].concat(gutters));
+    }
+
     /** Replace the whole text, keeping undo history (Ctrl+Z restores). */
     function setText(text, opts = {}) {
         if (!cm) {
@@ -709,6 +882,11 @@ function createEditor() {
                 "Ctrl-S": () => { jsonldDownloadBtn.click(); },
                 "Cmd-S": () => { jsonldDownloadBtn.click(); },
                 "Ctrl-Q": editor => { if (editor.foldCode) editor.foldCode(editor.getCursor()); },
+                "Ctrl-Z": editor => { if (!(undoHandler && undoHandler("undo"))) editor.undo(); },
+                "Cmd-Z": editor => { if (!(undoHandler && undoHandler("undo"))) editor.undo(); },
+                "Ctrl-Y": editor => { if (!(undoHandler && undoHandler("redo"))) editor.redo(); },
+                "Shift-Ctrl-Z": editor => { if (!(undoHandler && undoHandler("redo"))) editor.redo(); },
+                "Shift-Cmd-Z": editor => { if (!(undoHandler && undoHandler("redo"))) editor.redo(); },
             },
         });
         cm.setValue(initialText);
@@ -716,6 +894,7 @@ function createEditor() {
         rebuildSourceIndex();
         cm.on("changes", () => {
             rebuildSourceIndex();
+            if (presence.length) drawPresence();
             const sel = selectedNodeGetter();
             if (sel && highlightedSourceLines.length > 0 && isJsonldEditorOpen()) highlightSourceForNode(sel, false, true);
             else updateMinimapMarkers();
@@ -834,6 +1013,14 @@ function createEditor() {
         getFormat,
         setTurtleSubjectResolver,
         insertTurtlePrefix,
+        replaceTextMinimal,
+        nodeAtCursor,
+        setPresence,
+        enablePresenceGutter,
+        setUndoHandler: fn => { undoHandler = fn; },
+        onCursorActivity: fn => { if (cm) cm.on("cursorActivity", () => fn()); },
+        clearHistory: () => { if (cm) cm.clearHistory(); },
+        focus: () => { if (cm) cm.focus(); },
         refresh: () => { if (cm) cm.refresh(); },
         // DOM elements for wiring
         jsonldEditorToggle,

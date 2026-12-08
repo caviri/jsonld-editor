@@ -1,0 +1,2 @@
+# Generated bundle: byte-for-byte the same on every system (a test compares it with a fresh build).
+collab/vendor/collab-deps.mjs -text

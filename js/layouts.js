@@ -14,6 +14,9 @@ function createLayouts(graph, sigmaInstance) {
     let layoutRunning = false;
     let currentLayout = "force";
     const stopLayoutBtn = document.getElementById("stop-layout");
+    // Told when a layout has put the nodes where they stay (a shared session sends the places to the others).
+    const settledListeners = new Set();
+    const settled = () => settledListeners.forEach(fn => { try { fn(); } catch (err) { console.error(err); } });
 
     function stopForceAnimation() {
         if (forceAnimationId) {
@@ -149,6 +152,7 @@ function createLayouts(graph, sigmaInstance) {
                 } else {
                     stopLayoutBtn.style.display = "none";
                     layoutRunning = false;
+                    settled();
                 }
             }
             forceAnimationId = requestAnimationFrame(animateForce);
@@ -215,6 +219,7 @@ function createLayouts(graph, sigmaInstance) {
         if (layouts[layoutName]) {
             layouts[layoutName](opts);
             sigmaInstance.refresh();
+            if (layoutName !== "force") settled();
         }
         document.querySelectorAll(".layout-menu-item").forEach(btn => {
             btn.classList.toggle("active", btn.dataset.layout === layoutName);
@@ -225,11 +230,12 @@ function createLayouts(graph, sigmaInstance) {
         return currentLayout;
     }
 
-    stopLayoutBtn.addEventListener("click", () => stopForceAnimation());
+    stopLayoutBtn.addEventListener("click", () => { stopForceAnimation(); settled(); });
 
     return {
         applyLayout,
         stopForceAnimation,
         getCurrentLayout,
+        onSettled: fn => settledListeners.add(fn),
     };
 }
