@@ -2138,6 +2138,14 @@ function createAgentTools(app) {
                         result = fail(err && err.message ? err.message : String(err));
                     }
                     if (before) changes = diffSnapshots(before, snapshot());
+                    // The agent shows on the graph like one more person: where it is, and what it made.
+                    try {
+                        const canvas = app.getCanvas && app.getCanvas();
+                        if (canvas && canvas.agentTouched) {
+                            if (changes && result && result.ok !== false && def.name !== "open_document" && def.name !== "start_blank_document") canvas.agentTouched({ added: changes.added.map(c => c.iri), changed: changes.changed.map(c => c.iri), removed: changes.removed.map(c => c.iri) });
+                            else if (!def.write && input && typeof input.id === "string") { const at = resolveNode(input.id); if (at) canvas.agentAt(at); }
+                        }
+                    } catch (_) { /* only a picture */ }
                 }
                 record(def, input, result, started, changes);
                 if (follow) { try { await followAfter(def, input || {}, result, changes); } catch (err) { console.warn("follow:", err); } }

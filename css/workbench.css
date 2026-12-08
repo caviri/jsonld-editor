@@ -2959,3 +2959,25 @@ p.welcome-foot { cursor: default; }
 .panel-lock.on-left { right: 100%; border-right: none; border-radius: 6px 0 0 6px; }
 .panel-lock:hover { background: var(--bg-hover); }
 .panel-lock.active { background: var(--accent-soft, #dbeafe); border-color: var(--accent, #3b82f6); }
+
+/* ── The agent's chip on the graph ── */
+#agent-chip {
+    position: absolute;
+    left: 14px;
+    top: 44px;
+    z-index: 25;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 6px 3px 3px;
+    border: 1px solid #7c3aed66;
+    border-radius: 16px;
+    background: var(--bg-surface);
+    box-shadow: var(--shadow-sm);
+    font-size: 12px;
+}
+#agent-chip[hidden] { display: none; }
+.agent-chip-face { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: #7c3aed; font-size: 12px; }
+#agent-chip.working .agent-chip-face { animation: collab-pulse 1.4s ease-in-out infinite; }
+.agent-chip-text { border: none; background: none; padding: 0; color: var(--text-primary); font: inherit; font-weight: 600; cursor: pointer; }
+.agent-chip-clear { border: none; background: none; padding: 0 2px; color: var(--text-secondary); font-size: 11px; cursor: pointer; }
